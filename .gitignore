@@ -3,3 +3,4 @@
 /.replay/
 __pycache__/
 .pytest_cache/
+/.pycache/
