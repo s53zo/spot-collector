@@ -78,9 +78,26 @@ impl Engine {
                 .collect();
             let mut right = 0;
             let mut prior = 0;
+            // Monotone queues preserve the leftmost GC on ties, including equal stamps.
+            let mut times = std::collections::VecDeque::<usize>::new();
+            let mut gc_indices = std::collections::VecDeque::<usize>::new();
+            let rank = |i: usize| (a[i].1.stamp, a[i].1.at);
             let mut summaries = [Vec::new(), Vec::new()];
             for left in 0..a.len() {
                 while right < a.len() && a[right].0 - a[left].0 <= c.corroboration_tolerance_hz {
+                    while times
+                        .back()
+                        .is_some_and(|&j| a[j].1.stamp < a[right].1.stamp)
+                    {
+                        times.pop_back();
+                    }
+                    times.push_back(right);
+                    if a[right].1.role == Role::Gc {
+                        while gc_indices.back().is_some_and(|&j| rank(j) < rank(right)) {
+                            gc_indices.pop_back();
+                        }
+                        gc_indices.push_back(right);
+                    }
                     right += 1
                 }
                 if right == prior || right - left < 2 {
@@ -89,15 +106,13 @@ impl Engine {
                 prior = right;
                 let b = &a[left..right];
                 let mid = b.len() / 2;
-                let gc = b
-                    .iter()
-                    .rev()
-                    .filter(|x| x.1.role == Role::Gc)
-                    .max_by(|a, b| {
-                        (a.1.stamp, a.1.at)
-                            .partial_cmp(&(b.1.stamp, b.1.at))
-                            .unwrap()
-                    });
+                while times.front().is_some_and(|&j| j < left) {
+                    times.pop_front();
+                }
+                while gc_indices.front().is_some_and(|&j| j < left) {
+                    gc_indices.pop_front();
+                }
+                let gc = gc_indices.front().map(|&j| a[j]);
                 let hz = gc.map_or_else(
                     || {
                         if b.len() % 2 == 1 {
@@ -108,7 +123,7 @@ impl Engine {
                     },
                     |x| x.0,
                 );
-                let when = b.iter().map(|x| x.1.stamp.unwrap()).max().unwrap();
+                let when = a[times[0]].1.stamp.unwrap();
                 if movement.is_some_and(|p| {
                     (hz - p.hz).abs() <= c.move_tolerance_hz || Some(when) < p.stamp
                 }) {
@@ -162,7 +177,8 @@ impl Engine {
         }
         (hi - lo <= self.cfg.corroboration_tolerance_hz).then_some(best)
     }
-    pub(super) fn learn(&mut self, pop: &[Obs], o: &Obs, now: f64) {
+    pub(super) fn learn(&mut self, pop: &[Obs], o: &Obs, now: f64) -> Option<(f64, Label)> {
+        let mut selected = None;
         let groups = self.groups(pop, None, None, now);
         let mut hash = DefaultHasher::new();
         for g in &groups {
@@ -214,6 +230,9 @@ impl Engine {
             }
             let groups = self.groups(pop, Some(s), None, now);
             if let Some(g) = self.choose(&groups) {
+                if Arc::ptr_eq(s, o) {
+                    selected = Some((g.hz, g.basis("corroborated")))
+                }
                 let error = s.hz - g.hz;
                 if error.abs() <= self.cfg.calibration_max_offset_hz {
                     self.samples.put(
@@ -222,7 +241,18 @@ impl Engine {
                             at: s.at,
                             hz: s.hz,
                             error,
-                            refs: g.members.iter().map(|v| v.source.clone()).collect(),
+                            refs: {
+                                let mut refs = vec![];
+                                for m in &g.members {
+                                    if refs.last() != Some(&m.source) {
+                                        refs.push(m.source.clone())
+                                    }
+                                }
+                                refs.sort_unstable();
+                                refs.dedup();
+                                refs.shrink_to_fit();
+                                refs
+                            },
                             authority: g.members.iter().fold(s.at, |t, v| t.max(v.at)),
                         },
                         s.at,
@@ -272,6 +302,7 @@ impl Engine {
                 _ => "alignment_rejected_missing_reference",
             })
         }
+        selected
     }
     pub(super) fn offset(&self, k: &Owner, now: f64, before: f64) -> Option<f64> {
         let c = &self.cfg;

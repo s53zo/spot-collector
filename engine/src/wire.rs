@@ -27,7 +27,7 @@ static REPORT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i-u)^\S+\s+([+-]?\d+)\s*dB(?:\s|$)").unwrap());
 static CONF: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r" ([?SPVCB]) [0-2][0-9][0-5][0-9]Z$").unwrap());
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Spot {
     pub raw: Vec<u8>,
     pub origin: S,
@@ -46,7 +46,7 @@ pub struct Spot {
     freq: Range<usize>,
     name: Range<usize>,
 }
-pub fn parse(line: &[u8], source: &str, role: Role, at: f64) -> Option<Spot> {
+pub(super) fn evidence(line: &[u8], source: &str, role: Role, at: f64) -> Option<Spot> {
     let h = HEADER.captures(line)?;
     let khz = std::str::from_utf8(&h[2]).ok()?.parse::<f64>().ok()?;
     let band = BANDS
@@ -63,13 +63,17 @@ pub fn parse(line: &[u8], source: &str, role: Role, at: f64) -> Option<Spot> {
             .or_else(|| orig.strip_suffix("-@"))
             .unwrap_or(&orig),
     );
-    let base = origin
+    let normalized = origin
+        .strip_suffix("-#")
+        .or_else(|| origin.strip_suffix("-@"))
+        .unwrap_or(&origin);
+    let base = normalized
         .rsplit_once('-')
         .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        .map_or_else(|| origin.clone(), |(s, _)| S::from(s));
+        .map_or_else(|| S::from(normalized), |(s, _)| S::from(s));
     let tail = &h[4];
     let token = upper(
-        tail.split(u8::is_ascii_whitespace)
+        tail.split(|b| b.is_ascii_whitespace() || *b == 11)
             .find(|p| !p.is_empty())
             .unwrap_or_default(),
     );
@@ -82,7 +86,12 @@ pub fn parse(line: &[u8], source: &str, role: Role, at: f64) -> Option<Spot> {
         None
     } else {
         REPORT
-            .captures(tail.trim_ascii_start())
+            .captures(
+                &tail[tail
+                    .iter()
+                    .position(|b| !b.is_ascii_whitespace() && *b != 11)
+                    .unwrap_or(tail.len())..],
+            )
             .and_then(|c| std::str::from_utf8(&c[1]).ok()?.parse().ok())
             .filter(|v| (-200..=200).contains(v))
     };
@@ -109,7 +118,7 @@ pub fn parse(line: &[u8], source: &str, role: Role, at: f64) -> Option<Spot> {
     let skimmer = mode == "CW"
         && (matches!(role, Role::Local | Role::Rbn) || orig.ends_with("-#") || report.is_some());
     Some(Spot {
-        raw: line.to_vec(),
+        raw: vec![],
         origin,
         base,
         call,
@@ -127,9 +136,23 @@ pub fn parse(line: &[u8], source: &str, role: Role, at: f64) -> Option<Spot> {
         name: h.get(3)?.range(),
     })
 }
+pub fn parse(line: &[u8], source: &str, role: Role, at: f64) -> Option<Spot> {
+    let mut o = evidence(line, source, role, at)?;
+    o.raw = line.to_vec();
+    Some(o)
+}
 impl Spot {
+    pub(super) fn with_wire(&self, wire: &[u8]) -> Obs {
+        let mut o = self.clone();
+        o.raw = wire.to_vec();
+        Arc::new(o)
+    }
+
     pub fn render(&self, hz: f64, call: &str) -> Vec<u8> {
-        let mut out = self.raw.clone();
+        self.render_wire(&self.raw, hz, call)
+    }
+    pub(super) fn render_wire(&self, wire: &[u8], hz: f64, call: &str) -> Vec<u8> {
+        let mut out = wire.to_vec();
         if call != self.call {
             let mut end = self.name.end;
             while out.get(end) == Some(&b' ') {

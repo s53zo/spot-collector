@@ -177,6 +177,7 @@ impl Engine {
             }
             d.support = votes.len();
             d.required = best.0;
+            d.occupant_support = best.1;
             self.inc("cw_conflicts_held");
             return Some("cw-conflict-unconfirmed");
         }

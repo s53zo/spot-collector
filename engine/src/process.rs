@@ -50,7 +50,7 @@ impl Engine {
             return pass();
         }
         self.prune(now);
-        let Some(spot) = parse(line, source, role, now) else {
+        let Some(spot) = wire::evidence(line, source, role, now) else {
             return pass();
         };
         let o = Arc::new(spot);
@@ -121,8 +121,8 @@ impl Engine {
             .group(&index)
             .map(|x| x.1.clone())
             .collect();
-        self.learn(&pop, &o, now);
-        self.select(&o, now, allow, false, f64::INFINITY, &pop)
+        let current = self.learn(&pop, &o, now);
+        self.select(&o, now, allow, false, f64::INFINITY, (line, current))
     }
     fn local(
         &self,
@@ -226,7 +226,10 @@ impl Engine {
             .filter(|x| x.1.at < before)
             .map(|x| x.1.clone())
             .collect();
-        let mut d = self.select(&o, now, false, original, before, &pop);
+        let current = self
+            .choose(&self.groups(&pop, Some(&o), None, now))
+            .map(|g| (g.hz, g.basis("corroborated")));
+        let mut d = self.select(&o, now, false, original, before, (&o.raw, current));
         if d.call == o.call && !d.held {
             d.reason = if h.reset {
                 "local-call-reset"
@@ -239,11 +242,11 @@ impl Engine {
         (o, d)
     }
     pub fn drain(&mut self, now: f64, force: bool) -> Vec<Event> {
+        self.prune(now);
         let mut out = std::mem::take(&mut self.completed);
         if self.holds.is_empty() {
             return out;
         }
-        self.prune(now);
         let keys: Vec<_> = self
             .holds
             .iter()
@@ -276,7 +279,7 @@ impl Engine {
         allow: bool,
         original: bool,
         before: f64,
-        pop: &[Obs],
+        (line, current): (&[u8], Option<(f64, Label)>),
     ) -> Decision {
         let mut d = Decision {
             basis: "input",
@@ -291,12 +294,11 @@ impl Engine {
             ..Default::default()
         };
         if o.role != Role::Cluster && !original {
-            if let Some(g) = self
-                .choose(&self.groups(pop, Some(o), None, now))
-                .filter(|g| (g.hz - o.hz).abs() <= self.cfg.match_tolerance_hz)
+            if let Some((hz, basis)) =
+                current.filter(|(hz, _)| (hz - o.hz).abs() <= self.cfg.match_tolerance_hz)
             {
-                d.hz = g.hz;
-                d.basis = g.basis("corroborated")
+                d.hz = hz;
+                d.basis = basis
             } else if let Some(offset) = self.offset(&o.owner(), now, before) {
                 d.hz -= offset;
                 d.basis = "alignment"
@@ -317,14 +319,14 @@ impl Engine {
                     self.inc("local_call_corrected")
                 } else if allow && reason.starts_with("pending-local-call") {
                     if let Some(h) = self.holds.get_mut(&key) {
-                        h.obs = o.clone();
+                        h.obs = o.with_wire(line);
                         return d.stop(reason, true);
                     }
                     if self.holds.len() < self.cfg.max_entries {
                         self.holds.insert(
                             key,
                             Hold {
-                                obs: o.clone(),
+                                obs: o.with_wire(line),
                                 deadline: now + self.cfg.local_call_hold_seconds,
                                 reset: false,
                             },
@@ -342,6 +344,7 @@ impl Engine {
                 self.inc("frequency_corrections")
             }
         }
+        d.proposal = d.hz;
         let ep = (o.band, d.call.clone());
         let mut id = (o.band, o.mode.clone(), d.call.clone());
         if self.repeats.get(&id).is_none() {
@@ -359,9 +362,11 @@ impl Engine {
             }
         }
         if let Some(p) = self.repeats.get(&id) {
+            d.anchor = Some(p.hz);
             let moved = (d.hz - p.hz).abs() > self.cfg.move_tolerance_hz;
             let budget = p.changes >= self.cfg.max_changes;
             if !moved || budget || p.stamp.is_none() || o.stamp < p.stamp {
+                d.repeat = true;
                 self.inc("suppressed_repeats");
                 return d.stop(
                     if moved && budget {
@@ -391,13 +396,16 @@ impl Engine {
                     self.inc("pending_moves")
                 }
                 d.support = usize::from(o.mode != "UNKNOWN" && o.stamp.is_some());
+                d.repeat = true;
                 self.inc("suppressed_repeats");
                 return d.stop("pending-corroboration", false);
             }
+            d.reference = g.map_or("", |x| x.basis("raw"));
             d.support = g.map_or(0, |x| x.members.len());
             let Some(g) = g.filter(|x| (x.hz - d.hz).abs() <= self.cfg.corroboration_tolerance_hz)
             else {
                 self.inc("move_conflicts");
+                d.repeat = true;
                 self.inc("suppressed_repeats");
                 return d.stop("corroboration-conflict", false);
             };
@@ -441,7 +449,7 @@ impl Engine {
             d.reason = "new-or-window-expired"
         }
         self.inc("delivered_spots");
-        d.output = Some(o.render(d.hz, &d.call));
+        d.output = Some(o.render_wire(line, d.hz, &d.call));
         d
     }
 }
