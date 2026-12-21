@@ -90,6 +90,18 @@ impl<K: Clone + Eq + Hash, V, I: Clone + Eq + Hash> Store<K, V, I> {
         }
         v
     }
+    // Expose the record whose evidence will disappear during admission.
+    pub fn displaced(&self, k: &K) -> Option<(&K, &V)> {
+        let id = self.keys.get(k).or_else(|| {
+            if self.len() >= self.limit {
+                self.order.first()
+            } else {
+                None
+            }
+        })?;
+        let r = &self.rows[id];
+        Some((&r.0, &r.1))
+    }
     pub fn put(&mut self, k: K, v: V, t: f64, idx: impl Into<Vec<I>>) {
         self.remove(&k);
         self.serial += 1;

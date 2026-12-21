@@ -2,6 +2,7 @@
 mod calibration;
 mod config;
 mod contest;
+mod hold;
 mod process;
 mod store;
 mod wire;
@@ -134,6 +135,7 @@ pub struct Engine {
     repeats: Store<Id, Repeat, Episode>,
     pending: Store<(Id, i64), Obs, Id>,
     holds: IndexMap<Key, Hold>,
+    changes: hold::Changes,
     completed: Vec<Event>,
 }
 impl Engine {
@@ -167,6 +169,7 @@ impl Engine {
             repeats: Store::new(n, c.repeat_seconds, true),
             pending: Store::new(n, vote, true),
             holds: IndexMap::new(),
+            changes: hold::Changes::default(),
             completed: vec![],
             cfg: c,
         })
@@ -177,6 +180,11 @@ impl Engine {
     pub fn prune(&mut self, t: f64) {
         let back = t < self.last;
         self.last = t;
+        let dependencies = (
+            self.measurements.len(),
+            self.origins.len(),
+            self.samples.len(),
+        );
         let pending = self.pending.len();
         macro_rules! prune {($($s:ident),*)=>{$(self.$s.prune(t,back);if self.$s.evictions!=0{*self.counts.entry("state_evictions").or_default()+=std::mem::take(&mut self.$s.evictions);})*}}
         prune!(
@@ -196,6 +204,17 @@ impl Engine {
             pending
         );
         *self.counts.entry("expired_moves").or_default() += pending - self.pending.len();
+        if !self.holds.is_empty()
+            && (back
+                || dependencies
+                    != (
+                        self.measurements.len(),
+                        self.origins.len(),
+                        self.samples.len(),
+                    ))
+        {
+            self.changes.invalidate();
+        }
         if back {
             self.samples.discard(|_, v| v.authority > t);
             for h in self.holds.values_mut() {
@@ -205,6 +224,7 @@ impl Engine {
         }
     }
     pub fn reset(&mut self, source: &str, t: f64) {
+        self.changes.invalidate();
         for s in [
             &mut self.measurements,
             &mut self.cw,

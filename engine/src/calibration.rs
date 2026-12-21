@@ -235,6 +235,12 @@ impl Engine {
                 }
                 let error = s.hz - g.hz;
                 if error.abs() <= self.cfg.calibration_max_offset_hz {
+                    if !self.holds.is_empty() {
+                        self.changes.training(&s.owner());
+                        if let Some((key, _)) = self.samples.displaced(&s.sample_key()) {
+                            self.changes.training(&key.0)
+                        }
+                    }
                     self.samples.put(
                         s.sample_key(),
                         Sample {

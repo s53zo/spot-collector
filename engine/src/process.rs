@@ -105,6 +105,15 @@ impl Engine {
         }
         self.record_cw(&o, latest.as_ref());
         let index = Index::Id(id);
+        if !self.holds.is_empty() {
+            self.changes.touch(&o);
+            if let Some((_, prior)) = self.measurements.displaced(&o.key()) {
+                self.changes.touch(prior)
+            }
+            if role == Role::Local && self.origins.get(&o.origin).is_none() {
+                self.changes.invalidate()
+            }
+        }
         self.measurements
             .put(o.key(), o.clone(), now, [index.clone(), self.bin(&o)]);
         self.votes.put(o.key(), o.clone(), now, [index.clone()]);
@@ -125,7 +134,7 @@ impl Engine {
         let current = self.learn(&pop, &o, now);
         self.select(&o, now, allow, false, f64::INFINITY, (line, current))
     }
-    fn local(
+    pub(super) fn local(
         &self,
         o: &Spot,
         hz: f64,
@@ -249,25 +258,7 @@ impl Engine {
         if self.holds.is_empty() {
             return out;
         }
-        let keys: Vec<_> = self
-            .holds
-            .iter()
-            .filter_map(|(k, h)| {
-                let o = &h.obs;
-                let hz = o.hz
-                    - self
-                        .offset(&o.owner(), now, f64::INFINITY)
-                        .unwrap_or_default();
-                (force
-                    || h.reset
-                    || now >= h.deadline
-                    || !self
-                        .local(o, hz, now, f64::INFINITY)
-                        .0
-                        .starts_with("pending-local-call"))
-                .then(|| k.clone())
-            })
-            .collect();
+        let keys = self.ready_holds(now, force);
         for k in keys {
             let h = self.holds.shift_remove(&k).unwrap();
             out.push(self.release(h, now))
@@ -322,9 +313,11 @@ impl Engine {
                 } else if allow && reason.starts_with("pending-local-call") {
                     if let Some(h) = self.holds.get_mut(&key) {
                         h.obs = o.with_wire(line);
+                        self.changes.invalidate();
                         return d.stop(reason, true);
                     }
                     if self.holds.len() < self.cfg.max_entries {
+                        self.changes.invalidate();
                         self.holds.insert(
                             key,
                             Hold {
