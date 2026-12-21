@@ -8,7 +8,7 @@ from test_spot_processing import START, line, gc
 class ReceiverAlignmentTests(unittest.TestCase):
     def setUp(self):
         self.now=START
-        self.engine=SpotProcessor(clock=lambda:self.now)
+        self.engine=SpotProcessor({'contest_cw': False}, clock=lambda:self.now)
 
     def send(self,source,role,receiver,call,frequency):
         stamp=time.strftime('%H%MZ',time.gmtime(self.now))

@@ -8,7 +8,7 @@ from spot_processing import SpotProcessor
 class CwConflictTests(unittest.TestCase):
     def setUp(self):
         self.now = 1794944160  # 19:36Z, 17 November 2026
-        self.engine = SpotProcessor(clock=lambda: self.now)
+        self.engine = SpotProcessor({'contest_cw': False}, clock=lambda: self.now)
 
     def send(self, rx, call, frequency=3521.0, role='cluster', source='feed',
              comment='CW 14 dB CQ', history=False, stamp=None):
@@ -88,9 +88,10 @@ class CwConflictTests(unittest.TestCase):
         for incident in [('1952', 'S53U'), ('1958', 'S53I'), ('2005', 'S53FS'), ('2012', 'S53U')]:
             self.assertIn(incident, held)
 
-    @unittest.expectedFailure
     def test_s53e_at_edge_of_sparse_s53f_run(self):
-        # Only DO4DXA is within 100 Hz of DL0TRZ before S53E arrives.
+        # Only one incumbent report is nearby. The default discovery check
+        # still holds S53E until a second receiver or a sustained run.
+        self.engine = SpotProcessor(clock=lambda: self.now)
         selected, _ = self.replay_s53f()
         self.assertNotIn('S53E', selected)
 

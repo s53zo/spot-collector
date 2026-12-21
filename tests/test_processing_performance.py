@@ -54,7 +54,7 @@ class ProcessingStateTests(unittest.TestCase):
 
     def test_rekeyed_unknown_mode_keeps_original_expiry(self):
         now = [START]
-        engine = SpotProcessor(clock=lambda: now[0])
+        engine = SpotProcessor({'contest_cw': False}, clock=lambda: now[0])
         human = line(mode='', report='', extra=b'heard CQ')
         self.assertEqual(engine.process('p', 'cluster', human), [human])
         now[0] += 179

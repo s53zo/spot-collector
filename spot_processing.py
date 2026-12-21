@@ -29,6 +29,7 @@ DEFAULTS = {
     'calibration_match_tolerance_hz': 1000, 'calibration_retry_batch': 16,
     'cw_conflict_seconds': 180, 'cw_conflict_hz': 100,
     'local_call_hold_seconds': 3, 'local_call_tolerance_hz': 200,
+    'cw_max_entries': 32768, 'contest_cw': True,
     'max_entries': 4096,
 }
 _HEADER = re.compile(
@@ -287,14 +288,15 @@ class SpotProcessor:
             raise ValueError('Unknown spot_processing setting: ' + ', '.join(sorted(unknown)))
         self.config.update(config)
         for key, value in self.config.items():
-            if key == 'enabled':
+            if key in ('enabled', 'contest_cw'):
                 if not isinstance(value, bool):
-                    raise ValueError('spot_processing.enabled must be boolean')
+                    raise ValueError('spot_processing.%s must be boolean' % key)
             elif isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
                 raise ValueError('spot_processing.%s must be finite numeric' % key)
             elif value < 0 or (value == 0 and key not in ('max_changes', 'future_tolerance_seconds')):
                 raise ValueError('spot_processing.%s must be positive' % key)
-        for key in ('max_entries', 'max_changes', 'calibration_min_calls', 'calibration_retry_batch'):
+        for key in ('max_entries', 'cw_max_entries', 'max_changes', 'calibration_min_calls',
+                    'calibration_retry_batch'):
             if not isinstance(self.config[key], int):
                 raise ValueError('spot_processing.%s must be integer' % key)
         if self.config['calibration_min_calls'] < 3:
@@ -325,7 +327,11 @@ class SpotProcessor:
         self.measurements = _IndexedStore(limit, self.config['pair_window_seconds'],
                                          lambda obs: obs.at, observation_groups)
         cw_indexes = {name: observation_groups[name] for name in ('source', 'frequency')}
-        self.cw_reports = _IndexedStore(limit, self.config['cw_conflict_seconds'],
+        cw_limit = self.config['cw_max_entries']
+        self.cw_history = _IndexedStore(cw_limit, 900, lambda at: at, {
+            'call': lambda key, at: key[:2], 'source': lambda key, at: key[2],
+        }, inclusive=True)
+        self.cw_reports = _IndexedStore(cw_limit, self.config['cw_conflict_seconds'],
                                         lambda obs: obs.at, cw_indexes, inclusive=True)
         self.cw_conflicts = _IndexedStore(limit, self.config['cw_conflict_seconds'],
                                          lambda hold: hold.at, {
@@ -355,7 +361,7 @@ class SpotProcessor:
     def _put(self, store, key, value):
         store[key] = value
         store.move_to_end(key)
-        while len(store) > self.config['max_entries']:
+        while len(store) > store.limit:
             store.popitem(last=False)
             self.counts['state_evictions'] += 1
 
@@ -363,7 +369,7 @@ class SpotProcessor:
         backwards = self._last_prune is not None and now < self._last_prune
         for store in (self.references, self.locals, self.samples, self.repeats,
                       self.local_origins, self.latest, self.measurements, self.votes, self.rejection,
-                      self.calibration_retry, self.cw_reports, self.cw_conflicts):
+                      self.calibration_retry, self.cw_reports, self.cw_conflicts, self.cw_history):
             store.prune(now, backwards)
         before = len(self.pending)
         self.pending.prune(now, backwards)
@@ -380,7 +386,7 @@ class SpotProcessor:
     def reset_source(self, source_id):
         """Connection epochs invalidate their measurements and dependent alignment."""
         for store in (self.references, self.locals, self.measurements, self.votes,
-                      self.pending, self.rejection, self.cw_reports, self.cw_conflicts):
+                      self.pending, self.rejection, self.cw_reports, self.cw_conflicts, self.cw_history):
             for key in list(store.keys_for('source', source_id)):
                 del store[key]
         for key, sample in list(self.samples.items()):
@@ -667,46 +673,127 @@ class SpotProcessor:
                 0 <= now - stamp < window + 60 and
                 now - stamp <= self.config['max_age_seconds'])
 
-    def _cw_confirmed_by(self, spot, other):
-        return (other.cw_skimmer and other.call == spot.call and other.band == spot.band and
-                other.receiver_base != spot.receiver_base and
-                abs(spot.frequency_hz - other.frequency_hz) <= self.config['cw_conflict_hz'] and
-                abs(spot.observed_at - other.observed_at) < self.config['cw_conflict_seconds'] + 60)
+    @staticmethod
+    def _cw_run(reports, tolerance):
+        """Strongest mutually consistent group, counting each receiver base once.
 
-    def _cw_conflict(self, obs, frequency, now, before):
-        """Find a corroborated occupant, unless a second receiver backs this call."""
+        A report on each side of the candidate may be twice the tolerance
+        apart. Slide a single tolerance-wide window over the reports.
+        """
+        reports.sort()
+        bases = Counter()
+        recent = left = 0
+        best = (0, 0)
+        for hz, base, active in reports:
+            bases[base] += 1
+            recent += active
+            while hz - reports[left][0] > tolerance:
+                _, old, fresh = reports[left]
+                bases[old] -= 1
+                if not bases[old]:
+                    del bases[old]
+                recent -= fresh
+                left += 1
+            count = len(bases)
+            if count >= 2:
+                # A quiet runner yields to two independent reports, even
+                # after a large pileup. Never rename a challenger to the run.
+                need = 2
+                if recent:
+                    need += (count >= 5) + (count >= 16) + (count >= 31)
+                best = max(best, (need, count))
+        return best
+
+    @staticmethod
+    def _cw_age(obs, now):
+        # Wire stamps only specify a minute. Even a newly arrived mirror
+        # cannot make a report younger than the end of its wire minute.
+        return max(now - obs.at, now - obs.spot.observed_at - 59)
+
+    def _cw_activity(self, obs, before):
+        """Return (holding frequency, hopping) for one call on one band."""
+        spot = obs.spot
+        points = []
+        for key in self.cw_history.keys_for('call', (spot.band, spot.call)):
+            arrival = self.cw_history[key]
+            stamp, hz = key[3:5]
+            if (arrival <= obs.at and (before is None or arrival < before) and
+                    0 <= spot.observed_at - stamp < 900):
+                points.append((stamp, arrival, hz))
+        channels = []
+        previous = None
+        returned = owner = False
+        # Preserve input order for simultaneous reports.
+        for stamp, arrival, hz in sorted(points, key=lambda point: point[:2]):
+            if not returned:
+                channel = next((f for f in channels if abs(f - hz) <= 300), None)
+                if channel is None:
+                    channels.append(hz)
+                    channel = hz
+                elif previous != channel:
+                    returned = True
+                previous = channel
+            if abs(hz - spot.frequency_hz) > 125:
+                owner = False
+            elif stamp < spot.observed_at and 90 <= obs.at - arrival <= 300:
+                owner = True
+        return owner, len(channels) >= 4 and not returned
+
+    def _cw_hold(self, obs, frequency, now, before):
+        """Judge a new CW discovery or move after ordinary repeat suppression."""
         spot = obs.spot
         tolerance = self.config['cw_conflict_hz']
-        by_call = {}
-        # Timestamps on the wire have minute precision. Check both that clock
-        # and receipt time so delayed copies cannot renew an old occupation.
+        contest = self.config['contest_cw']
+        radius = max(300, tolerance) if contest else tolerance
         can_confirm = self._fresh_cw(obs, now)
-        for other in self._nearby(self.cw_reports, replace(spot, frequency_hz=frequency), tolerance):
+        by_call = {}
+        votes = set()
+        discovery = set()
+        query = replace(spot, frequency_hz=frequency)
+        for other in self._nearby(self.cw_reports, query, radius):
             ref = other.spot
+            distance = abs(ref.frequency_hz - frequency)
             if ((before is not None and other.at >= before) or
-                    not self._fresh_cw(other, now) or
-                    abs(ref.frequency_hz - frequency) > tolerance):
+                    distance > radius or not self._fresh_cw(other, now)):
                 continue
-            if ref.call == spot.call:
-                if can_confirm and self._cw_confirmed_by(spot, ref):
-                    return None
-            else:
-                by_call.setdefault(ref.call, []).append((ref.frequency_hz, ref.receiver_base))
-        # Once held, a repeat from the same receiver cannot slip through if
-        # the incumbent ages out first. Mirrors never extend this deadline.
+            age = self._cw_age(other, now)
+            if ref.call == spot.call and can_confirm:
+                separation = max(distance, abs(ref.frequency_hz - spot.frequency_hz))
+                if separation <= tolerance:
+                    votes.add(ref.receiver_base)
+                if contest and age < 120 and separation <= 300:
+                    discovery.add(ref.receiver_base)
+            elif ref.call != spot.call and distance <= tolerance:
+                by_call.setdefault(ref.call, []).append((ref.frequency_hz, ref.receiver_base, age < 60))
+
         identity = (spot.band, spot.call)
-        for hold in self.cw_conflicts.values_for('call', identity):
-            if abs(hold.frequency - frequency) <= tolerance:
-                return hold.occupant
+        need = count = 0
+        occupant = None
         for call, reports in by_call.items():
-            # In frequency order, a qualifying pair contains an adjacent
-            # change of receiver. Two mirrors or SSIDs share a receiver base.
-            reports.sort()
-            for (lower, first), (upper, second) in zip(reports, reports[1:]):
-                if first != second and upper - lower <= tolerance:
-                    self._put(self.cw_conflicts, identity + (frequency,),
-                              CwConflict(obs.at, frequency, call, obs.source))
-                    return call
+            group = self._cw_run(reports, tolerance)
+            if group > (need, count):
+                (need, count), occupant = group, call
+        # A mirror cannot escape a singleton hold by outliving the
+        # incumbent, or renew the hold indefinitely.
+        held = next((h for h in self.cw_conflicts.values_for('call', identity)
+                     if abs(h.frequency - frequency) <= tolerance), None)
+        if held and not occupant:
+            occupant, need = held.occupant, 2
+        if occupant and len(votes) < need:
+            if not held:
+                self._put(self.cw_conflicts, identity + (frequency,),
+                          CwConflict(obs.at, frequency, occupant, obs.source))
+            self.last_evaluation.update(occupant=occupant, occupant_support=count,
+                                        support=len(votes), required=need)
+            self.counts['cw_conflicts_held'] += 1
+            return 'cw-conflict-unconfirmed'
+
+        if contest:
+            owner, hopping = self._cw_activity(obs, before) if can_confirm else (False, False)
+            if not owner and (hopping or len(discovery) < 2):
+                self.last_evaluation.update(support=len(discovery), required=2)
+                self.counts['cw_contest_held'] += 1
+                return 'cw-hopping' if hopping else 'cw-awaiting-confirmation'
         return None
 
     def _movement(self, obs, call, frequency, previous, now):
@@ -906,6 +993,15 @@ class SpotProcessor:
         key = (source_id, spot.origin, spot.call, spot.band, spot.mode)
         if spot.cw_skimmer and spot.observed_at is not None:
             self._put(self.cw_reports, key, obs)
+            if self.config['contest_cw'] and self._fresh_cw(obs, now):
+                # Compress a burst to one observation per route/frequency/minute.
+                # Preserve a return to a previous channel in the same minute.
+                point = (spot.band, spot.call, source_id, spot.observed_at, spot.frequency_hz)
+                if point not in self.cw_history:
+                    self._put(self.cw_history, point, now)
+                elif (latest is not None and latest.spot.cw_skimmer and
+                      abs(latest.spot.frequency_hz - spot.frequency_hz) > 300):
+                    self._put(self.cw_history, point + (now,), now)
         self._put(self.measurements, key, obs)
         self._put(self.votes, key, obs)
         if role in ('local', 'rbn'):
@@ -1006,6 +1102,18 @@ class SpotProcessor:
             output = spot.render(frequency, call)
             self.last_evaluation['frequency_hz'] = frequency
             self.last_evaluation['frequency_basis'] = basis
+
+        # A confirmed move can still land on a runner. Check before changing
+        # the anchor, consuming a move or clearing pending movement evidence.
+        if spot.cw_skimmer and call == spot.call:
+            reason = self._cw_hold(obs, frequency, now, reference_before)
+            if reason:
+                self.last_evaluation.update(reason=reason, held=True)
+                return []
+        if spot.mode == 'CW':
+            for key in list(self.cw_conflicts.keys_for('call', (spot.band, call))):
+                del self.cw_conflicts[key]
+        if previous is not None:
             previous.frequency = frequency
             previous.observed = spot.observed_at
             previous.changes += 1
@@ -1015,16 +1123,6 @@ class SpotProcessor:
             for pending_key in list(self.pending.keys_for('identity', (spot.call, spot.band, spot.mode))):
                 del self.pending[pending_key]
         else:
-            if spot.cw_skimmer and call == spot.call:
-                occupant = self._cw_conflict(obs, frequency, now, reference_before)
-                if occupant is not None:
-                    self.counts['cw_conflicts_held'] += 1
-                    self.last_evaluation.update(reason='cw-conflict-unconfirmed', held=True,
-                                                occupant=occupant, support=int(spot.observed_at is not None))
-                    return []
-            if spot.mode == 'CW':
-                for key in list(self.cw_conflicts.keys_for('call', (spot.band, call))):
-                    del self.cw_conflicts[key]
             self._put(self.repeats, repeat_key, Repeat(now, spot.observed_at, frequency))
             self.last_evaluation['reason'] = 'new-or-window-expired'
         self.counts['delivered_spots'] += 1

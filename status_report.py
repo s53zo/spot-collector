@@ -103,6 +103,8 @@ def format_status(*, uptime, listen_port, primary, client_count, client_drops,
         (count('correction_unavailable'), count('frequency_change_updates')),
         '  Correction counts can include spots subsequently suppressed as repeats.',
         '  CW reports held for a competing callsign: %s' % count('cw_conflicts_held'),
+        '  Contest CW filter: %s | Reports held: %s' %
+        ('on' if policy.get('contest_cw') else 'off', count('cw_contest_held')),
         '  Local call checks: held now %s | Held %s | Corrected %s | Released %s' %
         (count('current_local_call_holds'), count('local_call_held'),
          count('local_call_corrected'), count('local_call_released')),

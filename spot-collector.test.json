@@ -7,6 +7,8 @@
   "debug": true,
   "debug_verbose": true,
   "spot_processing": {
+    "contest_cw": true,
+    "cw_max_entries": 32768,
     "enabled": true,
     "repeat_seconds": 180,
     "match_tolerance_hz": 500,

@@ -27,7 +27,7 @@ def gc(call='JA1ABC', frequency=14020.0, origin='DL1AAA-#', mode='CW',
 class ProcessorTests(unittest.TestCase):
     def setUp(self):
         self.now = START
-        self.engine = SpotProcessor(clock=lambda: self.now)
+        self.engine = SpotProcessor({'contest_cw': False}, clock=lambda: self.now)
 
     def test_local_singleton_and_crossfeed_repeat(self):
         raw = line()
@@ -50,7 +50,7 @@ class ProcessorTests(unittest.TestCase):
             self.assertTrue(self.engine.process('p2', 'cluster', line(frequency=frequency, origin='B1BBB')))
         self.assertFalse(self.engine.process('p', 'cluster', line(frequency=14023)))
         self.assertEqual(self.engine.snapshot()['frequency_change_updates'], 2)
-        other = SpotProcessor(clock=lambda: self.now)
+        other = SpotProcessor({'contest_cw': False}, clock=lambda: self.now)
         other.process('p', 'cluster', line(stamp='1200Z'))
         self.assertFalse(other.process('p', 'cluster', line(frequency=14023, stamp='1159Z')))
 
@@ -99,12 +99,12 @@ class ProcessorTests(unittest.TestCase):
 
     def test_local_identity_needs_two_external_receivers_not_a_c_glyph(self):
         for glyph in '?SPVBC':
-            engine = SpotProcessor(clock=lambda: START)
+            engine = SpotProcessor({'contest_cw': False}, clock=lambda: START)
             engine.process('gc', 'gocluster', gc(call='JA1ABD', confidence=glyph))
             original = line()
             self.assertEqual(engine.process('l', 'local', original), [])
             self.assertEqual(engine.drain_local_holds(force=True)[0]['outputs'], [original])
-        engine = SpotProcessor(clock=lambda: START)
+        engine = SpotProcessor({'contest_cw': False}, clock=lambda: START)
         engine.process('gc', 'gocluster', gc(call='JA1ABD', confidence='V'))
         engine.process('primary', 'cluster', line('JA1ABD', origin='F1BBB'))
         engine.repeats.clear()
@@ -116,7 +116,7 @@ class ProcessorTests(unittest.TestCase):
         engine.process('other', 'cluster', line('JA1ABC', origin='ON1CCC'))
         engine.repeats.clear()
         self.assertIn(b'JA1ABC', engine.process('l', 'local', original)[0])
-        engine = SpotProcessor(clock=lambda: START)
+        engine = SpotProcessor({'contest_cw': False}, clock=lambda: START)
         engine.process('gc', 'gocluster', gc(call='JA1ABCDEFG', confidence='C'))
         engine.repeats.clear()
         self.assertIn(b'JA1ABCDEFX', engine.process('l', 'local', line(call='JA1ABCDEFX'))[0])
@@ -255,10 +255,10 @@ class ProcessorTests(unittest.TestCase):
         for first, first_role, second, second_role in (
                 (local, 'local', human, 'cluster'),
                 (human, 'cluster', local, 'local')):
-            engine = SpotProcessor(clock=lambda: START)
+            engine = SpotProcessor({'contest_cw': False}, clock=lambda: START)
             self.assertEqual(engine.process('first', first_role, first), [first])
             self.assertEqual(engine.process('second', second_role, second), [])
-        engine = SpotProcessor(clock=lambda: START)
+        engine = SpotProcessor({'contest_cw': False}, clock=lambda: START)
         self.assertTrue(engine.process('l', 'local', local))
         self.assertTrue(engine.process('r', 'cluster', line(mode='RTTY')))
         self.assertEqual(engine.process('p', 'cluster', human), [human])

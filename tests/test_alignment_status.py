@@ -9,7 +9,7 @@ from test_spot_processing import START, gc, line
 class AlignmentStatusTests(unittest.TestCase):
     def setUp(self):
         self.now = START
-        self.engine = SpotProcessor(clock=lambda: self.now)
+        self.engine = SpotProcessor({'contest_cw': False}, clock=lambda: self.now)
 
     def train(self, residual=120):
         for index in range(5):
@@ -42,7 +42,7 @@ class AlignmentStatusTests(unittest.TestCase):
         self.assertIn(b'14070.00', self.engine.process('l', 'local', raw)[0])
         self.assertEqual(self.engine.last_evaluation['frequency_basis'], 'alignment')
 
-        self.engine = SpotProcessor(clock=lambda: self.now)
+        self.engine = SpotProcessor({'contest_cw': False}, clock=lambda: self.now)
         self.train(residual=0)
         row = self.row()
         self.assertEqual(row['state'], 'Ready')
@@ -180,7 +180,7 @@ class AlignmentStatusTests(unittest.TestCase):
 
 class LastEvaluationTests(unittest.TestCase):
     def setUp(self):
-        self.engine = SpotProcessor(clock=lambda: START)
+        self.engine = SpotProcessor({'contest_cw': False}, clock=lambda: START)
 
     def test_suppressed_spot_retains_the_evaluated_header_only(self):
         self.engine.process('gc', 'gocluster', gc())

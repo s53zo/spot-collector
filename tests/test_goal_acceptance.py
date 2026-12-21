@@ -18,14 +18,14 @@ class GoalAcceptanceTests(unittest.TestCase):
         return (body.ljust(62) + "   PM95 " + confidence + " " + stamp).encode()
 
     def test_singleton_and_returned_copy_do_not_create_another_alert(self):
-        engine = SpotProcessor(clock=lambda: self.now)
+        engine = SpotProcessor({'contest_cw': False}, clock=lambda: self.now)
         local = b"DX de TK0C-1: 14020.120 JA1ABC CW 12 dB original local 1200Z"
         self.assertEqual(engine.process("20m", "local", local), [local])
         self.assertEqual(engine.process("primary", "cluster", local), [])
         self.assertEqual(engine.process("gc", "gocluster", self.gc_line()), [])
 
     def test_frequency_preference_changes_header_without_rebuilding_payload(self):
-        engine = SpotProcessor({"repeat_seconds": 1}, clock=lambda: self.now)
+        engine = SpotProcessor({'contest_cw': False, "repeat_seconds": 1}, clock=lambda: self.now)
         reference = self.gc_line()
         self.assertEqual(engine.process("gc", "gocluster", reference), [reference])
         other = reference.replace(b"DL1AAA", b"F1BBBB")
@@ -43,7 +43,7 @@ class GoalAcceptanceTests(unittest.TestCase):
 
 
     def test_equal_minute_move_requires_two_distinct_receivers(self):
-        engine = SpotProcessor(clock=lambda: self.now)
+        engine = SpotProcessor({'contest_cw': False}, clock=lambda: self.now)
         first = b"DX de TK0C-1: 14020.000 JA1ABC CW 12 dB CQ 1200Z"
         self.assertEqual(engine.process('local', 'local', first), [first])
         self.now += 1
@@ -54,7 +54,7 @@ class GoalAcceptanceTests(unittest.TestCase):
 
     def test_original_external_support_blocks_local_call_replacement(self):
         # The local-quality policy now gives independently supported originals a veto.
-        engine = SpotProcessor(clock=lambda: self.now)
+        engine = SpotProcessor({'contest_cw': False}, clock=lambda: self.now)
         self.now += 10
         engine.process("primary", "cluster", b"DX de F1AAA: 14020.00 JA1ABC CW 12 dB CQ 1200Z")
         engine.process("primary", "cluster", b"DX de F1AAA: 14020.40 JA1ABD CW 12 dB CQ 1200Z")
