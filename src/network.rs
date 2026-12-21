@@ -24,57 +24,94 @@ async fn send(tx: &Tx, e: Event) -> io::Result<()> {
         .await
         .map_err(|_| io::ErrorKind::BrokenPipe.into())
 }
-async fn connection(i: usize, c: &Source, secs: f64, tx: &Tx, logged: &mut bool) -> io::Result<()> {
+async fn connection(
+    i: usize,
+    c: &Source,
+    secs: f64,
+    tx: &Tx,
+    logged: &mut bool,
+    ingress: &Arc<Semaphore>,
+) -> io::Result<()> {
     let stream = timeout(Duration::from_secs(30), TcpStream::connect(&c.address)).await??;
     tune(&stream);
     let (mut r, mut w) = stream.into_split();
-    let (up, mut commands) = mpsc::channel::<Vec<u8>>(256);
-    send(tx, Event::Up(i, up)).await?;
-    let mut decoder = Decoder::default();
-    let mut buf = [0; 8192];
-    let mut setup = false;
-    let mut last = Instant::now();
-    loop {
-        let n = tokio::select! {
-        n=r.read(&mut buf)=>n?,
-        _=sleep(Duration::from_secs_f64(secs).saturating_sub(last.elapsed())),if secs>0.=>return Err(io::ErrorKind::TimedOut.into()),
-        command=commands.recv()=>{let Some(data)=command else{return Ok(())};write(&mut w,&data).await?;continue}
-        };
-        if n == 0 {
-            return Ok(());
-        }
-        last = Instant::now();
-        let mut lines = decoder.feed(&buf[..n], false)?;
-        if !*logged {
-            lines.extend(decoder.take_login())
-        }
-        for line in lines {
-            if !*logged && telnet::login(&line) {
-                write(
-                    &mut w,
-                    &encode(c.callsign.as_ref().unwrap().as_bytes().to_vec(), true),
-                )
-                .await?;
-                *logged = true;
-                send(tx, Event::Login(i)).await?;
+    let (up, mut commands) = mpsc::channel::<Outbound>(256);
+    send(tx, Event::Up(i, up.clone())).await?;
+    // The writer is scoped to this socket epoch. A disconnect cancels pending
+    // writes. Manual commands are never replayed on the next login.
+    let writer = async {
+        while let Some(cmd) = commands.recv().await {
+            write(&mut w, &cmd.data).await?;
+            if cmd.manual {
+                send(tx, Event::Written(i, cmd.history)).await?
+            } else if cmd.data == login_data(c) {
+                send(tx, Event::Login(i)).await?
             }
-            if *logged
-                && !setup
-                && !c.ready_text.is_empty()
-                && line
-                    .windows(c.ready_text.len())
-                    .any(|x| x == c.ready_text.as_bytes())
-            {
-                for cmd in c.startup_commands.iter().flatten() {
-                    write(&mut w, &encode(cmd.as_bytes().to_vec(), true)).await?
+        }
+        Ok(())
+    };
+    let reader = async {
+        let mut decoder = Decoder::default();
+        let mut buf = [0; 8192];
+        let mut setup = false;
+        loop {
+            let n = if secs == 0. {
+                r.read(&mut buf).await?
+            } else {
+                timeout(Duration::from_secs_f64(secs), r.read(&mut buf)).await??
+            };
+            if n == 0 {
+                return Ok(());
+            }
+            let mut lines = decoder.feed(&buf[..n], false)?;
+            if !*logged {
+                lines.extend(decoder.take_login())
+            }
+            for line in lines {
+                if !*logged && telnet::login(&line) {
+                    up.send(Outbound {
+                        data: login_data(c),
+                        manual: false,
+                        history: false,
+                    })
+                    .await
+                    .map_err(|_| io::ErrorKind::BrokenPipe)?;
+                    *logged = true;
+                } else if *logged
+                    && !setup
+                    && !telnet::login(&line)
+                    && !c.ready_text.is_empty()
+                    && line
+                        .windows(c.ready_text.len())
+                        .any(|x| x == c.ready_text.as_bytes())
+                {
+                    for cmd in c.startup_commands.iter().flatten() {
+                        up.send(Outbound {
+                            data: encode(cmd.as_bytes().to_vec(), true),
+                            manual: false,
+                            history: false,
+                        })
+                        .await
+                        .map_err(|_| io::ErrorKind::BrokenPipe)?;
+                    }
+                    setup = true
                 }
-                setup = true
-            }
-            if c.direction != "out" {
-                send(tx, Event::Line(i, line, Instant::now())).await?
+                if c.direction != "out" {
+                    let arrival = Instant::now();
+                    let permit = ingress
+                        .clone()
+                        .acquire_many_owned(line.len() as u32)
+                        .await
+                        .unwrap();
+                    send(tx, Event::Line(i, line, arrival, permit)).await?
+                }
             }
         }
-    }
+    };
+    tokio::select! {biased; r=writer=>r,r=reader=>r}
+}
+fn login_data(c: &Source) -> Vec<u8> {
+    encode(c.callsign.as_ref().unwrap().as_bytes().to_vec(), true)
 }
 pub(super) async fn upstream(
     i: usize,
@@ -82,11 +119,12 @@ pub(super) async fn upstream(
     secs: f64,
     tx: Tx,
     wake: Arc<tokio::sync::Notify>,
+    ingress: Arc<Semaphore>,
 ) {
     let mut delay = 1;
     loop {
         let mut logged = false;
-        if let Err(e) = connection(i, &c, secs, &tx, &mut logged).await {
+        if let Err(e) = connection(i, &c, secs, &tx, &mut logged, &ingress).await {
             tracing::error!(source=%c.name,%e,"upstream disconnected")
         }
         if send(&tx, Event::Down(i)).await.is_err() {
@@ -112,17 +150,31 @@ pub(super) async fn client(
     tx: Tx,
     _permit: tokio::sync::OwnedSemaphorePermit,
     mut stop: tokio::sync::watch::Receiver<bool>,
-) {
+) -> bool {
     tune(&stream);
-    let Ok(addr) = stream.peer_addr() else { return };
+    let Ok(addr) = stream.peer_addr() else {
+        return true;
+    };
     let (mut r, mut w) = stream.into_split();
     let (q, mut rx) = mpsc::channel::<Packet>(2048);
     let bytes = Arc::new(tokio::sync::Semaphore::new(4 * 1024 * 1024));
-    if send(&tx, Event::Join(id, Client { addr, q, bytes }))
-        .await
-        .is_err()
+    let cancel = Arc::new(Notify::new());
+    if send(
+        &tx,
+        Event::Join(
+            id,
+            Client {
+                addr,
+                q,
+                bytes,
+                cancel: cancel.clone(),
+            },
+        ),
+    )
+    .await
+    .is_err()
     {
-        return;
+        return true;
     }
     let receive = async {
         let mut buf = [0; 4096];
@@ -162,9 +214,15 @@ pub(super) async fn client(
         w.shutdown().await
     };
     tokio::pin!(writer);
-    let result = tokio::select! {result=&mut writer=>result,result=receive=>result,_=stop.changed()=>writer.await};
+    let result = tokio::select! {
+    _=cancel.notified()=>return false,
+    result=&mut writer=>result,
+    result=receive=>result,
+    _=stop.changed()=>tokio::select!{_=cancel.notified()=>return false,r=writer=>r}
+    };
     if let Err(ref e) = result {
         tracing::debug!(%addr,%e,"client closed")
     }
     let _ = send(&tx, Event::Leave(id, result.is_err())).await;
+    result.is_err()
 }

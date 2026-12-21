@@ -6,7 +6,7 @@ use config::{Result, Settings, Source};
 use serde_json::{json, Value};
 use spot_engine::{Decision, Engine};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     net::SocketAddr,
     sync::{Arc, LazyLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -18,7 +18,13 @@ use tokio::{
 };
 type Packet = (Arc<[u8]>, tokio::sync::OwnedSemaphorePermit);
 type Tx = mpsc::Sender<Event>;
+struct Outbound {
+    data: Vec<u8>,
+    history: bool,
+    manual: bool,
+}
 struct Client {
+    cancel: Arc<Notify>,
     addr: SocketAddr,
     q: mpsc::Sender<Packet>,
     bytes: Arc<Semaphore>,
@@ -27,18 +33,20 @@ enum Event {
     Join(usize, Client),
     Leave(usize, bool),
     Command(usize, Vec<u8>),
-    Up(usize, mpsc::Sender<Vec<u8>>),
+    Up(usize, mpsc::Sender<Outbound>),
     Down(usize),
     Login(usize),
-    Line(usize, Vec<u8>, Instant),
+    Written(usize, bool),
+    Line(usize, Vec<u8>, Instant, tokio::sync::OwnedSemaphorePermit),
     Tick,
     Status,
     Stop,
 }
 #[derive(Default)]
 struct Link {
+    pending: VecDeque<usize>,
     wake: Arc<Notify>,
-    writer: Option<mpsc::Sender<Vec<u8>>>,
+    writer: Option<mpsc::Sender<Outbound>>,
     up: Option<Instant>,
     login: bool,
     last: Option<Instant>,
@@ -132,6 +140,7 @@ impl Relay {
                 }
             }
             tracing::error!(peer=%c.addr,"client send queue full");
+            c.cancel.notify_one();
             m.drops += 1;
             false
         })
@@ -177,7 +186,21 @@ impl Relay {
             }
         }
     }
+    fn fail_pending(&mut self, i: usize) {
+        while let Some(id) = self.links[i].pending.pop_front() {
+            self.stats.commands_lost += 1;
+            tracing::error!(source=%self.cfg.servers[i].name,"command delivery unconfirmed");
+            self.deliver(
+                Some(id),
+                b"Command delivery unconfirmed (upstream disconnected)".to_vec(),
+                true,
+            );
+        }
+    }
     fn command(&mut self, id: usize, line: Vec<u8>) {
+        if !self.clients.contains_key(&id) {
+            return;
+        }
         static HISTORY: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
             regex::bytes::Regex::new(r"(?-u)^sh(?:ow)?[ /]+dx(?:\s|$|/)").unwrap()
         });
@@ -205,21 +228,35 @@ impl Relay {
                 return;
             }
             _ => {
-                for (i, (s, l)) in self.cfg.servers.iter().zip(&self.links).enumerate() {
-                    if s.direction == "in" {
+                let mut failed = false;
+                for (i, (s, l)) in self.cfg.servers.iter().zip(&mut self.links).enumerate() {
+                    if s.direction == "in" || !s.enabled {
                         continue;
                     }
-                    if let Some(w) = &l.writer {
-                        if w.try_send(telnet::encode(line.clone(), true)).is_err() {
-                            self.stats.commands_lost += 1;
-                            tracing::error!(source=%s.name,"upstream command queue unavailable");
-                            continue;
-                        }
-                        if i == 0 && HISTORY.is_match(&cmd) {
-                            self.history = 200;
-                            self.until = Instant::now() + Duration::from_secs(5)
-                        }
+                    let Some(w) = &l.writer else {
+                        failed = true;
+                        self.stats.commands_lost += 1;
+                        continue;
+                    };
+                    let packet = Outbound {
+                        data: telnet::encode(line.clone(), true),
+                        history: i == 0 && HISTORY.is_match(&cmd),
+                        manual: true,
+                    };
+                    if w.try_send(packet).is_err() {
+                        self.stats.commands_lost += 1;
+                        failed = true;
+                        tracing::error!(source=%s.name,"upstream command queue unavailable");
+                    } else {
+                        l.pending.push_back(id)
                     }
+                }
+                if failed {
+                    self.deliver(
+                        Some(id),
+                        b"Command not sent to one or more unavailable upstreams".to_vec(),
+                        true,
+                    )
                 }
                 return;
             }
@@ -248,7 +285,15 @@ impl Relay {
                         self.history = 0
                     }
                 }
+                Event::Written(i, history) => {
+                    self.links[i].pending.pop_front();
+                    if history {
+                        self.history = 200;
+                        self.until = Instant::now() + Duration::from_secs(5)
+                    }
+                }
                 Event::Down(i) => {
+                    self.fail_pending(i);
                     let l = &mut self.links[i];
                     l.writer = None;
                     l.up = None;
@@ -256,7 +301,7 @@ impl Relay {
                     self.engine.reset(&self.cfg.servers[i].name, epoch())
                 }
                 Event::Login(i) => self.links[i].login = true,
-                Event::Line(i, b, arrival) => {
+                Event::Line(i, b, arrival, _budget) => {
                     let start = Instant::now();
                     let now = epoch();
                     self.drain(now, false);
@@ -289,6 +334,9 @@ impl Relay {
                 }
             }
         }
+        for i in 0..self.links.len() {
+            self.fail_pending(i)
+        }
         self.drain(epoch(), true);
         let m = self.stats;
         json!({"processed":m.lines,"selected":m.selected,"queue_high":m.queue,"backlog_high":m.backlog,"disconnects":m.drops,"io_errors":m.errors,"lost_commands":m.commands_lost,"processing":m.processing.report(),"arrival_to_fanout":m.latency.report(),"engine":self.engine.snapshot(epoch())})
@@ -305,6 +353,7 @@ pub async fn serve(
     let (shutdown, watch) = tokio::sync::watch::channel(false);
     let limit = Arc::new(Semaphore::new(128));
     let mut id = 0;
+    let ingress = Arc::new(Semaphore::new(8 * 1024 * 1024));
     let mut links = vec![];
     for (i, s) in cfg.servers.iter().enumerate() {
         let l = Link::default();
@@ -315,6 +364,7 @@ pub async fn serve(
                 cfg.server_timeout,
                 tx.clone(),
                 l.wake.clone(),
+                ingress.clone(),
             ));
         }
         links.push(l)
@@ -344,7 +394,7 @@ pub async fn serve(
         _=status.tick()=>{let _=tx.try_send(Event::Status);}
         Some(r)=clients.join_next()=>{r?;}
         Some(r)=tasks.join_next()=>{r?;return Err("upstream task stopped".into())}
-        result=listener.accept()=>{let (stream,_)=result?;if let Ok(p)=limit.clone().try_acquire_owned(){id+=1;clients.spawn(network::client(stream,id,secs,tx.clone(),p,watch.clone()));}}
+        result=listener.accept()=>{let (stream,_)=match result{Ok(v)=>v,Err(e)=>{tracing::error!(%e,"accept failed");tokio::time::sleep(Duration::from_millis(100)).await;continue}};if let Ok(p)=limit.clone().try_acquire_owned(){id+=1;clients.spawn(network::client(stream,id,secs,tx.clone(),p,watch.clone()));}}
         }
     }
     drop(listener);
@@ -352,9 +402,23 @@ pub async fn serve(
     let _ = shutdown.send(true);
     let _ = tx.send(Event::Stop).await;
     drop(tx);
-    let report = worker.await?;
-    while let Some(r) = clients.join_next().await {
-        r?
+    let mut report = worker.await?;
+    let mut errors = 0;
+    let remaining = async {
+        while let Some(result) = clients.join_next().await {
+            if result.unwrap_or(true) {
+                errors += 1
+            }
+        }
+    };
+    if tokio::time::timeout(Duration::from_secs(6), remaining)
+        .await
+        .is_err()
+    {
+        errors += clients.len();
+        tracing::error!(count = clients.len(), "shutdown drain timed out");
+        clients.shutdown().await
     }
+    report["shutdown_errors"] = json!(errors);
     Ok(report)
 }
