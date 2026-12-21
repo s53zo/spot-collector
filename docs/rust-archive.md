@@ -22,6 +22,15 @@ The oracle processes every input through the original Python SpotProcessor. Each
 
 Selected counts include moves. The 1,560 November and 1,112 December unparsed lines passed through unchanged. Holds describe individual observations. A later report may qualify the same station. These totals measure consistency with the Python policy and cannot establish a false-positive rate without independent ground truth.
 
+The complete traces matched byte for byte across 19,426,205 inputs. Every counter emitted by the reference matched its Rust counterpart. The independently generated November input files were also identical. The comparisons used cmp on complete files. A separate December run with streaming comparison and event inspection also passed.
+
+| Weekend | Python seconds | Rust seconds | Relative elapsed speed |
+| --- | ---: | ---: | ---: |
+| Nov 28–29 | 2,184.675 | 293.158 | 7.45× |
+| Dec 19–20 | 430.950 | 54.099 | 7.97× |
+
+These are unpaced end-to-end trace generation times including file or pipe I/O. Other local tests ran concurrently. The comparison uses the reviewed engine with the same original timestamps, input order and emitted trace format. The separate December streaming comparison, including diagnostic extraction, ran at 44,481 reports/s with a processing p99 of 126 microseconds.
+
 ## 9A incidents
 
 The following decisions use the entire weekend's preceding evidence. Frequencies are the original input kHz. Strength is the coherent incumbent group. Votes are independent challenger receivers and the threshold at this observation.
