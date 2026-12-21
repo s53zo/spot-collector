@@ -1,0 +1,32 @@
+Spot Collector • server load replay
+
+Run these commands from the repository root or the extracted
+spot-collector-stress directory. Use the same Python as the service.
+
+python3 stress_replay.py 10000 --relay-dir /opt/spot-collector
+python3 stress_replay.py 10000 --seconds 30 --peak --relay-dir /opt/spot-collector
+
+The first argument is incoming reports per second. The default duration
+is 10 seconds. For a different configuration file use --config /path/to/file.json.
+Only spot_processing is read. The driver starts a separate relay process and
+uses one loopback feed and one loopback logger. It does not restart the live
+service, connect to the configured servers or insert spots into the production
+stream. It does share the host CPU and RAM. Run outside a contest if resources
+are tight. No administrator access or extra packages are required.
+
+The bundled sample contains 100,000 consecutive CW reports from the Reverse
+Beacon Network, starting 29 November 2026 at 10:35:44 UTC. Each report gets
+a fresh UTC timestamp at transmission. The sample cycles after 100,000 inputs.
+With --peak only the first 566 reports cycle. This creates many duplicates
+and is easier on the relay. The default is better for estimating capacity.
+The original daily archive can be supplied with --archive 20261129.zip.
+Source https://data.reversebeacon.net/rbn_history/20261129.zip
+
+CPU is process CPU time divided by wall time. 100% is one logical core.
+Peak RSS includes the Python interpreter and relay state. Actual sender rate
+can fall below the target under TCP backpressure. Extra input time includes
+time spent sending late and draining the relay. Logger counts refer to
+selected and pass-through lines after filtering. Counts do not check content.
+Exit 0 means every input was processed, logger line counts matched, no client
+was dropped and the input finished within 1% of the requested duration.
+Exit 1 indicates a failed run or a runtime error. Ctrl-C interrupts the run.

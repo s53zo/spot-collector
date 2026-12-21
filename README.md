@@ -393,3 +393,21 @@ To roll back, restore the saved previous code **and matching configuration**,
 then use the normal service process to restart it. Keep the listener and primary
 endpoint unchanged so N1MM does not need a connection change. Removing GoCluster
 alone disables that input; it does not restore the former aggregation semantics.
+
+## Server stress replay
+
+Run the [isolated stress test](docs/stress-replay.txt) from the checkout.
+The first argument sets the target incoming spots per second.
+
+```sh
+python3 stress_replay.py 10000
+python3 stress_replay.py 5000 --seconds 60
+python3 stress_replay.py 10000 --peak
+```
+
+The included sample contains 100,000 consecutive CW reports from the
+[29 November 2026 RBN archive](https://data.reversebeacon.net/rbn_history/20261129.zip).
+Use `--archive 20261129.zip` to read the original archive directly.
+The `--peak` option cycles the busiest 566 reports. Repeated inputs are
+easier to filter, so use the default sequence to estimate capacity.
+The test uses loopback sockets and shares CPU and memory with the live service.
