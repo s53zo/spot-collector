@@ -300,3 +300,73 @@ impl Engine {
 
 #[cfg(test)]
 mod differential;
+
+#[cfg(test)]
+mod stress {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    #[ignore = "dense population stress, use cargo test -p spot-engine --release stress:: -- --ignored --nocapture"]
+    fn sliding_windows_and_source_dependencies() {
+        let mut engine = Engine::new(Config::default()).unwrap();
+        let start = Instant::now();
+        for i in 0..4096 {
+            let b = format!(
+                "DX de RX{i}-#: {:.6} S53M CW 10 dB 0000Z",
+                14020. + i as f64 * 0.00005
+            );
+            engine.process("rbn", Role::Rbn, b.as_bytes(), 1., false);
+        }
+        let fill = start.elapsed();
+        assert_eq!(engine.measurements.len(), 4096);
+        assert!(engine.samples.len() > 1000);
+        assert!(engine.samples.values().all(|v| v.refs.len() == 1));
+        assert!(engine.cw.values().all(|v| v.raw.is_empty()));
+        let start = Instant::now();
+        for i in 0..100 {
+            let b = format!("DX de RX{i}-#: 14020 S53M CW 10 dB 0000Z");
+            engine.process("rbn", Role::Rbn, b.as_bytes(), 1., false);
+        }
+        eprintln!(
+            "4096 receivers, fill {fill:?}, 100 dense updates {:?}",
+            start.elapsed()
+        );
+        engine.reset("rbn", 2.);
+        assert_eq!(engine.samples.len(), 0);
+        assert_eq!(engine.cw.len(), 0);
+    }
+
+    #[test]
+    #[ignore = "mixed local workload, use cargo test -p spot-engine --release stress:: -- --ignored --nocapture"]
+    fn unrelated_traffic_with_512_pending_locals() {
+        let mut e = Engine::new(Config::default()).unwrap();
+        for i in 0..512 {
+            let freq = 28010 + i * 2;
+            let ext = format!("DX de EXT-#: {freq} K{i:03}AA CW 10 dB 0000Z");
+            let local = format!("DX de RX-#: {freq} L{i:03}AA CW 10 dB 0000Z");
+            e.process("r", Role::Rbn, ext.as_bytes(), 0., false);
+            e.process("l", Role::Local, local.as_bytes(), 0., false);
+        }
+        assert_eq!(e.holds.len(), 512);
+        assert!(e.drain(0., false).is_empty());
+        let start = Instant::now();
+        for i in 0..10000 {
+            let t = 1. + i as f64 / 10000.;
+            assert!(e.drain(t, false).is_empty());
+            e.process(
+                "r",
+                Role::Rbn,
+                b"DX de OTHER-#: 21022 W1XYZ CW 10 dB 0000Z",
+                t,
+                false,
+            );
+            assert!(e.drain(t, false).is_empty());
+        }
+        eprintln!(
+            "10000 reports with 512 unrelated pending local calls {:?}",
+            start.elapsed()
+        );
+        assert_eq!(e.drain(3., false).len(), 512);
+    }
+}
