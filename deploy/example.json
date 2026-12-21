@@ -1,0 +1,15 @@
+{
+  "listen_port": 8001,
+  "callsign": "TEST-23",
+  "debug": false,
+  "debug_verbose": false,
+  "client_timeout": 0,
+  "server_timeout": 0,
+  "spot_processing": {"enabled": true, "contest_cw": true},
+  "servers": [
+    {"name":"Primary", "address":"127.0.0.1:18000","role":"cluster","direction":"both"},
+    {"name":"Local", "address":"127.0.0.1:17300","role":"local","direction":"in"},
+    {"name":"RBN", "address":"127.0.0.1:17000","role":"rbn","direction":"in"},
+    {"name":"GC", "address":"127.0.0.1:18300","role":"gocluster","direction":"in","enabled":false}
+  ]
+}
