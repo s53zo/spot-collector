@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use spot_engine::{Decision, Engine};
 use std::{
     collections::{BTreeMap, VecDeque},
+    hash::{DefaultHasher, Hasher},
     net::SocketAddr,
     sync::{Arc, LazyLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -66,7 +67,7 @@ pub struct Histogram {
 impl Default for Histogram {
     fn default() -> Self {
         Self {
-            bins: vec![0; 65537],
+            bins: vec![0; 65536 + 65536],
             max: 0,
             n: 0,
             sum: 0,
@@ -76,7 +77,13 @@ impl Default for Histogram {
 impl Histogram {
     pub fn record(&mut self, dt: Duration) {
         let us = dt.as_micros() as u64;
-        self.bins[us.min(65536) as usize] += 1;
+        // Exact microseconds through 65 ms, then 1 ms buckets to 65 s.
+        let bucket = if us < 65536 {
+            us
+        } else {
+            65536 + ((us - 65536) / 1000).min(65535)
+        };
+        self.bins[bucket as usize] += 1;
         self.max = self.max.max(us);
         self.sum += dt.as_nanos();
         self.n += 1
@@ -87,16 +94,21 @@ impl Histogram {
             for (i, b) in self.bins.iter().enumerate() {
                 n += b;
                 if n * 100 >= pct * self.n {
-                    return i as u64;
+                    return match i {
+                        0..65536 => i as u64,
+                        131071 => self.max,
+                        _ => (65536 + (i as u64 - 65536) * 1000 + 999).min(self.max),
+                    };
                 }
             }
             0
         };
-        json!({"samples":self.n,"mean_us":self.sum as f64/self.n.max(1) as f64/1000.,"p50_us":p(50),"p95_us":p(95),"p99_us":p(99),"max_us":self.max,"overflow":self.bins[65536]})
+        json!({"samples":self.n,"mean_us":self.sum as f64/self.n.max(1) as f64/1000.,"p50_us":p(50),"p95_us":p(95),"p99_us":p(99),"max_us":self.max,"overflow":self.bins[131071]})
     }
 }
 #[derive(Default)]
 struct Metrics {
+    wire_hash: DefaultHasher,
     selected: u64,
     lines: u64,
     queue: usize,
@@ -181,6 +193,10 @@ impl Relay {
         if let Some(data) = d.output {
             if d.reason != "pass" {
                 l.selected += 1
+            }
+            if data.starts_with(b"DX de ") {
+                self.stats.wire_hash.write(&data);
+                self.stats.wire_hash.write(b"\r\n");
             }
             self.stats.selected += 1;
             self.deliver(None, data, true)
@@ -346,7 +362,7 @@ impl Relay {
         }
         self.drain(epoch(), true);
         let m = self.stats;
-        json!({"processed":m.lines,"selected":m.selected,"queue_high":m.queue,"backlog_high":m.backlog,"disconnects":m.drops,"io_errors":m.errors,"lost_commands":m.commands_lost,"processing":m.processing.report(),"arrival_to_fanout":m.latency.report(),"engine":self.engine.snapshot(epoch())})
+        json!({"wire_hash":m.wire_hash.finish(),"processed":m.lines,"selected":m.selected,"queue_high":m.queue,"backlog_high":m.backlog,"disconnects":m.drops,"io_errors":m.errors,"lost_commands":m.commands_lost,"processing":m.processing.report(),"arrival_to_fanout":m.latency.report(),"engine":self.engine.snapshot(epoch())})
     }
 }
 pub async fn serve(
