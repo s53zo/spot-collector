@@ -42,10 +42,10 @@ async fn connection(
     let writer = async {
         while let Some(cmd) = commands.recv().await {
             write(&mut w, &cmd.data).await?;
-            if cmd.manual {
-                send(tx, Event::Written(i, cmd.history)).await?
-            } else if cmd.data == login_data(c) {
-                send(tx, Event::Login(i)).await?
+            match cmd.kind {
+                Kind::Manual { history } => send(tx, Event::Written(i, history)).await?,
+                Kind::Login => send(tx, Event::Login(i)).await?,
+                Kind::Setup => (),
             }
         }
         Ok(())
@@ -71,8 +71,7 @@ async fn connection(
                 if !*logged && telnet::login(&line) {
                     up.send(Outbound {
                         data: login_data(c),
-                        manual: false,
-                        history: false,
+                        kind: Kind::Login,
                     })
                     .await
                     .map_err(|_| io::ErrorKind::BrokenPipe)?;
@@ -88,8 +87,7 @@ async fn connection(
                     for cmd in c.startup_commands.iter().flatten() {
                         up.send(Outbound {
                             data: encode(cmd.as_bytes().to_vec(), true),
-                            manual: false,
-                            history: false,
+                            kind: Kind::Setup,
                         })
                         .await
                         .map_err(|_| io::ErrorKind::BrokenPipe)?;

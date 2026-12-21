@@ -94,7 +94,12 @@ fn child(settings: String) -> Result<()> {
             let (cpu, mem) = usage();
             summary["cpu_s"] = json!(cpu);
             summary["peak_mib"] = json!(mem);
-            println!("{summary}");
+            // Parent cancellation closes the reporting pipe during shutdown.
+            if let Err(e) = writeln!(io::stdout().lock(), "{summary}") {
+                if e.kind() != io::ErrorKind::BrokenPipe {
+                    return Err(e.into());
+                }
+            }
             Ok(())
         })
 }

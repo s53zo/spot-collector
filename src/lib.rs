@@ -20,10 +20,14 @@ use tokio::{
 };
 type Packet = (Arc<[u8]>, tokio::sync::OwnedSemaphorePermit);
 type Tx = mpsc::Sender<Event>;
+enum Kind {
+    Manual { history: bool },
+    Login,
+    Setup,
+}
 struct Outbound {
     data: Vec<u8>,
-    history: bool,
-    manual: bool,
+    kind: Kind,
 }
 struct Client {
     cancel: Arc<Notify>,
@@ -103,7 +107,15 @@ impl Histogram {
             }
             0
         };
-        json!({"samples":self.n,"mean_us":self.sum as f64/self.n.max(1) as f64/1000.,"p50_us":p(50),"p95_us":p(95),"p99_us":p(99),"max_us":self.max,"overflow":self.bins[131071]})
+        json!({
+            "samples": self.n,
+            "mean_us": self.sum as f64/self.n.max(1) as f64/1000.,
+            "p50_us": p(50),
+            "p95_us": p(95),
+            "p99_us": p(99),
+            "max_us": self.max,
+            "overflow": self.bins[131071]
+        })
     }
 }
 #[derive(Default)]
@@ -263,8 +275,9 @@ impl Relay {
                     };
                     let packet = Outbound {
                         data: telnet::encode(line.clone(), true),
-                        history: i == 0 && HISTORY.is_match(&cmd),
-                        manual: true,
+                        kind: Kind::Manual {
+                            history: i == 0 && HISTORY.is_match(&cmd),
+                        },
                     };
                     if w.try_send(packet).is_err() {
                         self.stats.commands_lost += 1;
@@ -362,7 +375,19 @@ impl Relay {
         }
         self.drain(epoch(), true);
         let m = self.stats;
-        json!({"wire_hash":m.wire_hash.finish(),"processed":m.lines,"selected":m.selected,"queue_high":m.queue,"backlog_high":m.backlog,"disconnects":m.drops,"io_errors":m.errors,"lost_commands":m.commands_lost,"processing":m.processing.report(),"arrival_to_fanout":m.latency.report(),"engine":self.engine.snapshot(epoch())})
+        json!({
+            "wire_hash": m.wire_hash.finish(),
+            "processed": m.lines,
+            "selected": m.selected,
+            "queue_high": m.queue,
+            "backlog_high": m.backlog,
+            "disconnects": m.drops,
+            "io_errors": m.errors,
+            "lost_commands": m.commands_lost,
+            "processing": m.processing.report(),
+            "arrival_to_fanout": m.latency.report(),
+            "engine": self.engine.snapshot(epoch())
+        })
     }
 }
 pub async fn serve(
@@ -411,13 +436,31 @@ pub async fn serve(
     tokio::pin!(stop);
     loop {
         tokio::select! {
-        _=&mut stop=>break,
-        r=&mut worker=>return Err(format!("engine terminated: {r:?}").into()),
-        _=tick.tick()=>{let _=tx.try_send(Event::Tick);}
-        _=status.tick()=>{let _=tx.try_send(Event::Status);}
-        Some(r)=clients.join_next()=>{r?;}
-        Some(r)=tasks.join_next()=>{r?;return Err("upstream task stopped".into())}
-        result=listener.accept()=>{let (stream,_)=match result{Ok(v)=>v,Err(e)=>{tracing::error!(%e,"accept failed");tokio::time::sleep(Duration::from_millis(100)).await;continue}};if let Ok(p)=limit.clone().try_acquire_owned(){id+=1;clients.spawn(network::client(stream,id,secs,tx.clone(),p,watch.clone()));}}
+            _ = &mut stop => break,
+            result = &mut worker => return Err(format!("engine terminated: {result:?}").into()),
+            _ = tick.tick() => {let _ = tx.try_send(Event::Tick);}
+            _ = status.tick() => {let _ = tx.try_send(Event::Status);}
+            Some(result) = clients.join_next() => {result?;}
+            Some(result) = tasks.join_next() => {
+                result?;
+                return Err("upstream task stopped".into())
+            }
+            result = listener.accept() => {
+                let (stream,_) = match result {
+                    Ok(v) => v,
+                    Err(error) => {
+                        tracing::error!(%error,"accept failed");
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue
+                    }
+                };
+                if let Ok(permit) = limit.clone().try_acquire_owned() {
+                    id+=1;
+                    clients.spawn(network::client(stream,id,secs,tx.clone(),permit,watch.clone()));
+                } else {
+                    tracing::warn!("connection limit reached");
+                }
+            }
         }
     }
     drop(listener);
@@ -499,7 +542,7 @@ mod tests {
         assert_eq!(r.stats.commands_lost, 1);
         assert!(rx.try_recv().unwrap().0.starts_with(b"Command not sent"));
         let c = cmd.try_recv().unwrap();
-        assert!(c.history);
+        assert!(matches!(c.kind, Kind::Manual { history: true }));
         assert_eq!(c.data, b"sh/dx\r\n");
         r.fail_pending(0);
         assert_eq!(r.stats.commands_lost, 2);

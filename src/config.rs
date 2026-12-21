@@ -152,7 +152,12 @@ pub fn decode(mut v: Value, base: &Path) -> Result<Settings> {
                 }
                 continue;
             }
-            rows.push(json!({"address":v[&k],"name":format!("Server{i}"),"direction":v[format!("{k}_direction")].as_str().unwrap_or(if i==1{"both"}else{"in"}),"note":v[format!("note{i}")].as_str().unwrap_or("")}))
+            rows.push(json!({
+                "address": v[&k],
+                "name": format!("Server{i}"),
+                "direction": v[format!("{k}_direction")].as_str().unwrap_or(if i==1{"both"}else{"in"}),
+                "note": v[format!("note{i}")].as_str().unwrap_or("")
+            }))
         }
         v["servers"] = json!(rows);
     }

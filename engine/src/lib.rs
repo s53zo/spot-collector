@@ -187,7 +187,17 @@ impl Engine {
             self.samples.len(),
         );
         let pending = self.pending.len();
-        macro_rules! prune {($($s:ident),*)=>{$(self.$s.prune(t,back);if self.$s.evictions!=0{*self.counts.entry("state_evictions").or_default()+=std::mem::take(&mut self.$s.evictions);})*}}
+        macro_rules! prune {
+            ($($store:ident),*) => {
+                $(
+                    self.$store.prune(t,back);
+                    if self.$store.evictions != 0 {
+                        *self.counts.entry("state_evictions").or_default()
+                            += std::mem::take(&mut self.$store.evictions);
+                    }
+                )*
+            }
+        }
         prune!(
             measurements,
             cw,
