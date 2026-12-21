@@ -6,6 +6,10 @@ commands and manual DX spots, accepts GoCluster as a receive-only processed
 feed, and checks CW skimmer reports for independent reception or a sustained
 run. The contest CW filter is enabled by default.
 
+## Local Rust implementation
+
+See [Rust build and offline checks](docs/rust.md), [replay results](docs/rust-results.md) and [proposed cutover and rollback](deploy/README.md). The Python service remains available unchanged.
+
 ## Operation
 
 ```text
