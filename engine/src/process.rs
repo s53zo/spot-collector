@@ -210,6 +210,7 @@ impl Engine {
                 call: o.call.clone(),
                 hz: o.hz,
                 reason: "local-call-stale",
+                required: 2,
                 basis: "input",
                 ..Default::default()
             };

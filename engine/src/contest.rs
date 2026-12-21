@@ -181,6 +181,7 @@ impl Engine {
             self.inc("cw_conflicts_held");
             return Some("cw-conflict-unconfirmed");
         }
+        d.occupant.clear();
         if contest {
             let (owner, hopping) = if fresh {
                 self.activity(o, before)
