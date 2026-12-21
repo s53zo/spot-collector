@@ -119,3 +119,36 @@ pub(super) fn describe(
     }
     text
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn escaped_verbose_decision_preserves_wire_and_history() {
+        let cfg=config::decode(json!({"listen_port":8001,"callsign":"TEST","servers":[{"name":"local","role":"local","direction":"in","address":"localhost:1"}],"spot_processing":{"contest_cw":false}}),std::path::Path::new(".")).unwrap();
+        let s = &cfg.servers[0];
+        let mut e = Engine::new(cfg.spot_processing).unwrap();
+        let line = b"DX  de RX: 14020.12 W1ABC CW 5 dB Q:3 > \xff\x1b 0000Z";
+        assert!(is_spot(line));
+        assert!(!is_spot(b"hello login:"));
+        let d = e.process(&s.name, s.role.unwrap(), line, 0., true);
+        let text = describe(&e, s, line, &d, true, true, 0.);
+        assert!(text.contains("BYPASS reason=history"));
+        assert!(text.contains("\\xff\\x1b"));
+        assert!(!text.contains('\x1b'));
+        assert_eq!(d.output.unwrap(), line);
+        let first = e.process(&s.name, s.role.unwrap(), line, 0., false);
+        assert_eq!(first.output.unwrap(), line);
+        let repeat = e.process(&s.name, s.role.unwrap(), line, 1., false);
+        let text = describe(&e, s, line, &repeat, false, true, 1.);
+        for token in [
+            "DROP reason=repeat",
+            "freq=14020.120",
+            "freq-basis=input",
+            "align-reason=missing-reference",
+            "support=0/2",
+        ] {
+            assert!(text.contains(token), "{text}")
+        }
+    }
+}

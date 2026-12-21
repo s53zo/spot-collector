@@ -445,3 +445,69 @@ pub async fn serve(
     report["shutdown_errors"] = json!(errors);
     Ok(report)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn session() -> (Relay, mpsc::Receiver<Packet>, mpsc::Receiver<Outbound>) {
+        let cfg = config::decode(
+            json!({"listen_port":8001,"callsign":"TEST","servers":[{"address":"localhost:1"}]}),
+            std::path::Path::new("."),
+        )
+        .unwrap();
+        let (up, commands) = mpsc::channel(1);
+        let (q, rx) = mpsc::channel(2);
+        let addr = "127.0.0.1:8000".parse().unwrap();
+        let client = Client {
+            addr,
+            q,
+            bytes: Arc::new(Semaphore::new(1024)),
+            cancel: Arc::new(Notify::new()),
+        };
+        let relay = Relay {
+            engine: Engine::new(cfg.spot_processing.clone()).unwrap(),
+            cfg,
+            links: vec![Link {
+                writer: Some(up),
+                ..Default::default()
+            }],
+            clients: BTreeMap::from([(1, client)]),
+            start: Instant::now(),
+            history: 0,
+            until: Instant::now(),
+            stats: Metrics::default(),
+        };
+        (relay, rx, commands)
+    }
+    #[test]
+    fn evicted_client_cannot_inject_commands() {
+        let (mut r, _rx, mut cmd) = session();
+        for _ in 0..3 {
+            r.deliver(None, b"message".to_vec(), true)
+        }
+        assert_eq!(r.stats.drops, 1);
+        assert!(r.clients.is_empty());
+        r.command(1, b"DX 14020 K1A".to_vec());
+        assert!(cmd.try_recv().is_err())
+    }
+    #[test]
+    fn queue_overflow_and_uncertain_commands_are_visible() {
+        let (mut r, mut rx, mut cmd) = session();
+        r.command(1, b"sh/dx".to_vec());
+        assert_eq!(r.history, 0);
+        r.command(1, b"DX 14020 K1A".to_vec());
+        assert_eq!(r.stats.commands_lost, 1);
+        assert!(rx.try_recv().unwrap().0.starts_with(b"Command not sent"));
+        let c = cmd.try_recv().unwrap();
+        assert!(c.history);
+        assert_eq!(c.data, b"sh/dx\r\n");
+        r.fail_pending(0);
+        assert_eq!(r.stats.commands_lost, 2);
+        assert!(rx
+            .try_recv()
+            .unwrap()
+            .0
+            .starts_with(b"Command delivery unconfirmed"));
+        assert!(cmd.try_recv().is_err())
+    }
+}
