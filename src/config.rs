@@ -35,9 +35,9 @@ pub struct Settings {
     #[serde(default = "prompt")]
     pub login_prompt: String,
     #[serde(default)]
-    pub client_timeout: u64,
+    pub client_timeout: f64,
     #[serde(default)]
-    pub server_timeout: u64,
+    pub server_timeout: f64,
     #[serde(default)]
     pub debug: bool,
     #[serde(default)]
@@ -76,21 +76,32 @@ const FIELDS: &[&str] = &[
     "rbn-max-deviants",
     "rbn-inrush",
 ];
-pub fn load() -> Result<Settings> {
+pub fn load() -> Result<(Settings, bool)> {
     let mut app = Command::new("spot-collector").version(env!("CARGO_PKG_VERSION"));
     for &key in FLAGS {
         app = app.arg(Arg::new(key).long(key).action(ArgAction::SetTrue))
     }
     for &key in FIELDS {
-        app = app.arg(Arg::new(key).long(key))
+        app = app.arg(Arg::new(key).long(key).allow_negative_numbers(true))
     }
-    let args = app.get_matches();
+    let args = app
+        .arg(
+            Arg::new("check-config")
+                .long("check-config")
+                .action(ArgAction::SetTrue)
+                .help("Validate settings offline and exit"),
+        )
+        .get_matches();
+    let check = args.get_flag("check-config");
     if let Some(path) = args.get_one::<String>("config") {
         let p = Path::new(path).canonicalize()?;
-        return decode(
-            serde_json::from_slice(&std::fs::read(&p)?)?,
-            p.parent().unwrap(),
-        );
+        return Ok((
+            decode(
+                serde_json::from_slice(&std::fs::read(&p)?)?,
+                p.parent().unwrap(),
+            )?,
+            check,
+        ));
     }
     let mut v = json!({});
     for &key in FLAGS {
@@ -108,7 +119,7 @@ pub fn load() -> Result<Settings> {
                 }
         }
     }
-    decode(v, Path::new("."))
+    Ok((decode(v, Path::new("."))?, check))
 }
 pub fn decode(mut v: Value, base: &Path) -> Result<Settings> {
     for k in v.as_object().ok_or("expected JSON object")?.keys() {
@@ -119,6 +130,16 @@ pub fn decode(mut v: Value, base: &Path) -> Result<Settings> {
                 .any(|s| s.replace('-', "_") == *k)
         {
             return Err(format!("unknown key {k}").into());
+        }
+    }
+    for i in 1..=4 {
+        let d = &v[format!("server{i}_direction")];
+        if !d.is_null()
+            && !d
+                .as_str()
+                .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "in" | "out" | "both"))
+        {
+            return Err("invalid server direction".into());
         }
     }
     if v.get("servers").is_none() {
@@ -145,8 +166,33 @@ pub fn decode(mut v: Value, base: &Path) -> Result<Settings> {
             .entry("repeat_seconds")
             .or_insert(seconds);
     }
+    if let Some(rows) = v["servers"].as_array_mut() {
+        for row in rows {
+            for k in ["role", "startup_commands"] {
+                if row.get(k).is_some_and(Value::is_null) {
+                    return Err(format!("invalid {k}").into());
+                }
+            }
+            if row.get("direction").is_some_and(Value::is_null) {
+                row.as_object_mut().unwrap().remove("direction");
+            }
+            if row["direction"] == "" {
+                return Err("empty server direction".into());
+            }
+        }
+    }
     let mut cfg: Settings = serde_json::from_value(v)?;
     cfg.spot_processing.validate()?;
+    if cfg.callsign.is_empty()
+        || cfg.callsign.len() > 64
+        || !cfg.callsign.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err("invalid global callsign".into());
+    }
+    for t in [&mut cfg.client_timeout, &mut cfg.server_timeout] {
+        *t = t.max(0.);
+        std::time::Duration::try_from_secs_f64(*t)?;
+    }
     if cfg.servers.is_empty() {
         return Err("empty server list".into());
     }

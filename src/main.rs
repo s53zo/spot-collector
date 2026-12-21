@@ -1,7 +1,11 @@
 use spot_collector::{config, serve};
 #[tokio::main(worker_threads = 2)]
 async fn main() -> config::Result<()> {
-    let c = config::load()?;
+    let (c, check) = config::load()?;
+    if check {
+        println!("Configuration valid ({} sources)", c.servers.len());
+        return Ok(());
+    }
     tracing_subscriber::fmt()
         .with_max_level(if c.debug {
             tracing::Level::DEBUG
