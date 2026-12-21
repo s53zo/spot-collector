@@ -2,6 +2,7 @@ pub mod config;
 mod network;
 mod status;
 pub mod telnet;
+mod trace;
 use config::{Result, Settings, Source};
 use serde_json::{json, Value};
 use spot_engine::{Decision, Engine};
@@ -145,13 +146,10 @@ impl Relay {
             false
         })
     }
-    fn record(&mut self, i: usize, line: &[u8], d: Decision, observed: bool) {
+    fn record(&mut self, i: usize, line: &[u8], d: Decision, observed: bool, history: bool) {
         let l = &mut self.links[i];
-        if observed
-            && line
-                .get(..6)
-                .is_some_and(|b| b.eq_ignore_ascii_case(b"DX de "))
-        {
+        let is_spot = trace::is_spot(line);
+        if observed && is_spot {
             l.last = Some(Instant::now())
         }
         if observed && d.reason != "pass" {
@@ -160,16 +158,25 @@ impl Relay {
         if d.held {
             l.held += 1
         }
-        match d.reason {
-            "rejected" | "local-call-stale" => l.rejected += 1,
-            "repeat"
-            | "move-budget-exhausted"
-            | "pending-corroboration"
-            | "corroboration-conflict" => l.repeats += 1,
-            _ => (),
+        if d.repeat {
+            l.repeats += 1
         }
-        if self.cfg.debug_verbose {
-            tracing::info!(source=%self.cfg.servers[i].name,line=?String::from_utf8_lossy(line),reason=d.reason,call=%d.call,hz=d.hz,basis=d.basis,held=d.held,support=d.support,required=d.required,occupant=%d.occupant,candidate=%d.candidate,call_reason=d.call_reason,selected=d.output.is_some(),"spot")
+        if matches!(d.reason, "rejected" | "local-call-stale") {
+            l.rejected += 1
+        }
+        if self.cfg.debug_verbose && is_spot {
+            tracing::info!(
+                "{}",
+                trace::describe(
+                    &self.engine,
+                    &self.cfg.servers[i],
+                    line,
+                    &d,
+                    history,
+                    self.cfg.spot_processing.enabled,
+                    epoch()
+                )
+            )
         }
         if let Some(data) = d.output {
             if d.reason != "pass" {
@@ -182,7 +189,7 @@ impl Relay {
     fn drain(&mut self, t: f64, force: bool) {
         for (o, d) in self.engine.drain(t, force) {
             if let Some(i) = self.cfg.servers.iter().position(|s| s.name == o.source) {
-                self.record(i, &o.raw, d, false)
+                self.record(i, &o.raw, d, false, false)
             }
         }
     }
@@ -319,7 +326,7 @@ impl Relay {
                     let d = self
                         .engine
                         .process(&s.name, s.role.unwrap(), &b, now, history);
-                    self.record(i, &b, d, true);
+                    self.record(i, &b, d, true, history);
                     self.drain(now, false);
                     self.stats.processing.record(start.elapsed());
                     self.stats.latency.record(arrival.elapsed());

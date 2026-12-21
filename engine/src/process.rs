@@ -41,7 +41,8 @@ impl Engine {
             output: Some(line.to_vec()),
             ..Default::default()
         };
-        let reject = || Decision {
+        let reject = |detail| Decision {
+            detail,
             reason: "rejected",
             basis: "-",
             ..Default::default()
@@ -57,7 +58,7 @@ impl Engine {
         self.inc("parsed_spots");
         if self.stale(&o, now) {
             self.inc("stale_spots");
-            return reject();
+            return reject("stale");
         }
         let mut allow = true;
         if role == Role::Local
@@ -92,11 +93,11 @@ impl Engine {
         if let Some(p) = &latest {
             if o.stamp.is_none() && (o.hz - p.hz).abs() >= 0.005 {
                 self.inc("undated_frequency_conflicts");
-                return reject();
+                return reject("undated-frequency-conflict");
             }
             if o.stamp.is_some() && o.stamp < p.stamp {
                 self.inc("out_of_order_spots");
-                return reject();
+                return reject("out-of-order");
             }
         }
         if o.stamp.is_some() {

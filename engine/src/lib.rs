@@ -89,6 +89,7 @@ struct Conflict {
 #[derive(Debug, Default, Clone)]
 pub struct Decision {
     pub reason: Label,
+    pub detail: Label,
     pub basis: Label,
     pub held: bool,
     pub output: Option<Vec<u8>>,

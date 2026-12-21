@@ -369,53 +369,8 @@ impl Engine {
             .filter(|k| sources.contains(&k.0.as_str()))
             .collect();
         let mut rows = vec![];
-        let c = &self.cfg;
         for k in owners {
-            let mut retained = 0;
-            let mut samples = 0;
-            let mut last = f64::NEG_INFINITY;
-            let mut first = f64::INFINITY;
-            let mut low = f64::INFINITY;
-            let mut high = f64::NEG_INFINITY;
-            for (_, s) in self.samples.group(&k) {
-                retained += 1;
-                last = last.max(s.at);
-                if now - s.at <= c.reference_ttl_seconds {
-                    samples += 1;
-                    first = first.min(s.at);
-                    low = low.min(s.hz);
-                    high = high.max(s.hz)
-                }
-            }
-            let offset = self.offset(&k, now, f64::INFINITY);
-            let (state, reason) = if offset.is_some() {
-                ("Ready", "")
-            } else if retained > 0 && samples == 0 {
-                ("Expired", "reference-expired")
-            } else if samples < c.calibration_min_calls {
-                (
-                    "Collecting",
-                    self.reject.get(&k).copied().unwrap_or("insufficient-calls"),
-                )
-            } else if last - first < c.calibration_min_span_seconds
-                || high - low < c.calibration_min_span_hz
-            {
-                ("Checking", "insufficient-time/frequency-span")
-            } else {
-                ("Unsettled", "scatter-or-scale")
-            };
-            rows.push(Alignment {
-                source: k.0,
-                receiver: k.1,
-                band: BANDS[k.2 as usize].2,
-                state,
-                samples,
-                retained_samples: retained,
-                required: c.calibration_min_calls,
-                offset_hz: offset.map(|v| -v),
-                last_match_age_seconds: (retained > 0).then_some(now - last),
-                rejection_reason: reason,
-            })
+            rows.push(self.owner_alignment(k, now))
         }
         for &source in sources {
             if !rows.iter().any(|r| r.source == source) {
@@ -426,7 +381,7 @@ impl Engine {
                     state: "No data",
                     samples: 0,
                     retained_samples: 0,
-                    required: c.calibration_min_calls,
+                    required: self.cfg.calibration_min_calls,
                     offset_hz: None,
                     last_match_age_seconds: None,
                     rejection_reason: "no-observations",
@@ -434,5 +389,59 @@ impl Engine {
             }
         }
         rows
+    }
+}
+
+impl Engine {
+    pub fn receiver_alignment(&self, o: &Spot, now: f64) -> Alignment {
+        self.owner_alignment(o.owner(), now)
+    }
+    fn owner_alignment(&self, k: Owner, now: f64) -> Alignment {
+        let c = &self.cfg;
+        let mut retained = 0;
+        let mut samples = 0;
+        let mut last = f64::NEG_INFINITY;
+        let mut first = f64::INFINITY;
+        let mut low = f64::INFINITY;
+        let mut high = f64::NEG_INFINITY;
+        for (_, s) in self.samples.group(&k) {
+            retained += 1;
+            last = last.max(s.at);
+            if now - s.at <= c.reference_ttl_seconds {
+                samples += 1;
+                first = first.min(s.at);
+                low = low.min(s.hz);
+                high = high.max(s.hz)
+            }
+        }
+        let offset = self.offset(&k, now, f64::INFINITY);
+        let (state, reason) = if offset.is_some() {
+            ("Ready", "")
+        } else if retained > 0 && samples == 0 {
+            ("Expired", "reference-expired")
+        } else if samples < c.calibration_min_calls {
+            (
+                "Collecting",
+                self.reject.get(&k).copied().unwrap_or("insufficient-calls"),
+            )
+        } else if last - first < c.calibration_min_span_seconds
+            || high - low < c.calibration_min_span_hz
+        {
+            ("Checking", "insufficient-time/frequency-span")
+        } else {
+            ("Unsettled", "scatter-or-scale")
+        };
+        Alignment {
+            source: k.0,
+            receiver: k.1,
+            band: BANDS[k.2 as usize].2,
+            state,
+            samples,
+            retained_samples: retained,
+            required: c.calibration_min_calls,
+            offset_hz: offset.map(|v| -v),
+            last_match_age_seconds: (retained > 0).then_some(now - last),
+            rejection_reason: reason,
+        }
     }
 }
