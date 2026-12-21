@@ -31,6 +31,7 @@ type Id = (u8, S, S);
 type Key = (S, S, Id);
 type Owner = (S, S, u8);
 type Episode = (u8, S);
+type HistoryKey = (Episode, S, i64, u64, Option<u64>);
 #[derive(Clone, Hash, PartialEq, Eq)]
 enum Index {
     Id(Id),
@@ -128,7 +129,7 @@ pub struct Engine {
     samples: Store<(Owner, S), Sample, Owner>,
     reject: Store<Owner, Label>,
     retry: Store<Id, (u64, Option<(S, S)>)>,
-    history: Store<(Episode, S, i64, u64, Option<u64>), Point, Episode>,
+    history: Store<HistoryKey, Point, Episode>,
     conflicts: Store<(Episode, u64), Conflict, Episode>,
     origins: Store<S, S, S>,
     latest: Store<Id, Obs, Episode>,
