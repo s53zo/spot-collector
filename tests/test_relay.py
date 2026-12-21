@@ -25,7 +25,9 @@ def definitions():
 
 
 def relay():
-    return relay_module.TelnetRelay(definitions(), {}, 0, 'TK0C-9', 'login: ')
+    # Transport fixtures exercise immediate forwarding on a clear channel.
+    return relay_module.TelnetRelay(definitions(), {}, 0, 'TK0C-9', 'login: ',
+                                    processing_config={'contest_cw': False})
 
 
 class Writer:

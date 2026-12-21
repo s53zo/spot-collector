@@ -10,7 +10,7 @@ from test_spot_processing import START, line, gc
 class FrequencyCorroborationTests(unittest.TestCase):
     def setUp(self):
         self.now = START
-        self.engine = SpotProcessor(clock=lambda:self.now)
+        self.engine = SpotProcessor({'contest_cw': False}, clock=lambda:self.now)
 
     def send(self, origin, frequency, role='gocluster', call='HA8LNN', source=None, extra=b'original Q:9 > payload'):
         stamp=time.strftime('%H%MZ',time.gmtime(self.now))

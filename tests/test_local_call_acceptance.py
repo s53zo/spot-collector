@@ -7,7 +7,7 @@ from test_spot_processing import START, line, gc
 class LocalCallAcceptanceTests(unittest.TestCase):
     def setUp(self):
         self.now = START
-        self.p = SpotProcessor({'repeat_seconds': 1}, clock=lambda: self.now)
+        self.p = SpotProcessor({'contest_cw': False, 'repeat_seconds': 1}, clock=lambda: self.now)
 
     def reference(self, call='S53M', origin='DL1AAA', role='gocluster'):
         raw = gc(call, 7010, origin=origin, confidence='V') if role == 'gocluster' else line(call,7010,origin=origin)

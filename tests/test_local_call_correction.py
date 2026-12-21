@@ -8,7 +8,7 @@ from test_spot_processing import START, line, gc
 class LocalCallCorrectionTests(unittest.TestCase):
     def setUp(self):
         self.now = START
-        self.engine = SpotProcessor(clock=lambda: self.now)
+        self.engine = SpotProcessor({'contest_cw': False}, clock=lambda: self.now)
 
     def raw(self, call, frequency=7010.0, origin='LOCAL1', extra=b'original comment'):
         raw = line(call, frequency, origin=origin, stamp=time.strftime('%H%MZ', time.gmtime(self.now)), extra=extra)
@@ -125,12 +125,12 @@ class LocalCallCorrectionTests(unittest.TestCase):
         events = self.engine.drain_local_holds()
         self.assertEqual(events[0]['evaluation']['call'],'S53MM')
         self.assertEqual(events[0]['outputs'],[raw])
-        self.engine = SpotProcessor({'max_entries':1},clock=lambda:self.now)
+        self.engine = SpotProcessor({'contest_cw': False, 'max_entries':1},clock=lambda:self.now)
         self.external()
         self.local()
         self.local('S53MN')
         self.assertLessEqual(self.engine.snapshot()['current_local_call_holds'],1)
-        self.engine = SpotProcessor({'max_entries':3},clock=lambda:self.now)
+        self.engine = SpotProcessor({'contest_cw': False, 'max_entries':3},clock=lambda:self.now)
         self.external()
         self.local()
         self.now += 301
@@ -142,7 +142,7 @@ class LocalCallCorrectionTests(unittest.TestCase):
         self.local()
         self.assertEqual(self.engine.last_evaluation['call'],'S53MM')
         self.assertEqual(self.engine.snapshot()['current_local_call_holds'],0)
-        self.engine = SpotProcessor(clock=lambda:self.now)
+        self.engine = SpotProcessor({'contest_cw': False}, clock=lambda:self.now)
         for origin in ('DL1AAA','F1BBB'):
             self.engine.process('primary','cluster',line('S53M',7010,origin=origin,mode='',report='',stamp='1200Z'))
         raw, result = self.local()
@@ -152,7 +152,7 @@ class LocalCallCorrectionTests(unittest.TestCase):
         for second_at in (2.9, 3.0, 3.1):
             with self.subTest(second_at=second_at):
                 self.now = START
-                self.engine = SpotProcessor(clock=lambda:self.now)
+                self.engine = SpotProcessor({'contest_cw': False}, clock=lambda:self.now)
                 self.external()
                 raw, _ = self.local()
                 self.now = START + second_at
@@ -218,7 +218,7 @@ class LocalCallCorrectionTests(unittest.TestCase):
         self.assertEqual(events[0]['evaluation']['reason'],'local-call-reset')
 
     def test_late_reference_authority_cannot_backdate_a_local_offset(self):
-        self.engine = SpotProcessor({'pair_window_seconds':120},clock=lambda:self.now)
+        self.engine = SpotProcessor({'contest_cw': False, 'pair_window_seconds':120},clock=lambda:self.now)
         for index in range(5):
             self.now = START+index*10
             self.engine.process('local','local',self.raw('JA%dXYZ'%index,7020+index*10+.3,'LOCAL1'))

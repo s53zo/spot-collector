@@ -16,7 +16,8 @@ from test_spot_processing import START, line, gc
 class ReportingIntegrationTests(unittest.IsolatedAsyncioTestCase):
     def make_relay(self, verbose=False, processing=None):
         r = relay_module.TelnetRelay(definitions(), {}, 8001, 'TK0C', 'login: ',
-                                    processing_config=processing, debug_verbose=verbose)
+                                    processing_config={'contest_cw': False, **(processing or {})},
+                                    debug_verbose=verbose)
         r.processor.clock = lambda: START
         client = Writer()
         r.client_writers.append(client)

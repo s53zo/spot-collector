@@ -3,8 +3,8 @@
 Spot Collector merges DX-cluster and local-skimmer Telnet feeds for N1MM and
 other logging clients. It retains the existing primary connection for logger
 commands and manual DX spots, accepts GoCluster as a receive-only processed
-feed, and forwards useful local single-receiver observations without waiting
-for corroboration from another receiver.
+feed, and checks CW skimmer reports for independent reception or a sustained
+run. The contest CW filter is enabled by default.
 
 ## Operation
 
@@ -28,24 +28,21 @@ through the old RBN aggregator.
 
 ### Spot admission and repeat suppression
 
-- A first unrelated local discovery is delivered promptly, including while
-  frequency adjustment is unavailable. Suspicious callsign near-matches may
-  briefly wait under the local quality policy below. A skimmer on another band
-  cannot corroborate the same signal.
+- A new CW skimmer call needs confirmation on the same band. A local
+  callsign near-match may also wait for the separate correction check.
 - Matching live spots from all sources share repeat suppression. The default
   window is 180 seconds. Ordinary repeats do not indefinitely renew that window.
 - Up to two corroborated frequency-change updates can pass during an entry's
   lifetime. A change must exceed the configured movement tolerance and acquire
   two distinct receivers within the candidate window, including a local move.
-  Repeats or mirrored copies of one receiver count once. Two suffice without a
-  majority; a pending proposal expires without forced release or update-budget
-  consumption. These are corroborated reports, not verified transmitter QSYs.
+  Repeats or mirrored copies of one receiver count once. CW moves also pass
+  the checks below before the relay changes the anchor or spends a move.
 - A later GoCluster report does not bypass suppression solely to enrich a
   previously delivered spot. Evidence is observed before output admission, so
   suppressed reports can still inform eligible internal decisions.
 - Terminal wire times may be followed by a valid 4-, 6- or 8-character
   Maidenhead grid. Undated reports cannot move an identity away from retained
-  dated frequency evidence; a first undated report can still pass unchanged.
+  dated frequency evidence; undated skimmer reports cannot establish a CW run.
 - Non-spot traffic remains relay traffic. Primary history requests receive a bounded bypass of 200 spot rows or five
   seconds. In plain text, concurrent live rows cannot always be distinguished
   from history rows; a few may pass during that bypass. Non-spot replies remain
@@ -59,18 +56,32 @@ added. Diagnostics belong to Collector status/logging, not spot comments.
 
 ### Corroboration and per-receiver frequency adjustment
 
-When two distinct skimmer receiver bases have reported the same CW call in
-the last 180 seconds, a different skimmer call within 100 Hz needs a second
-receiver of its own. The two reports of the incumbent must also agree within
-100 Hz. A second receiver confirming the newcomer allows it through under
-its own callsign. An unconfirmed report expires silently. This also applies
-to merged feeds that carry CW spots with a structured dB report. Human spots
-with ordinary comments, other modes and clear frequencies keep their usual
-admission rules. Adjust the radius and lifetime with `cw_conflict_hz` and
-`cw_conflict_seconds`. A genuine station heard by only one skimmer close to
-an established run can be withheld during this window.
+**Contest CW is on by default**, including for existing JSON files that omit
+`spot_processing.contest_cw`. On a clear channel, two independent receiver
+bases reporting the call within 300 Hz and 120 seconds qualify it. A single
+receiver can establish a run with a later observation in another UTC minute
+within 125 Hz, 90–300 seconds after the earlier report. A change away from
+that frequency interrupts the run. Four or more frequencies on one band in
+15 minutes without a return suggest a search-and-pounce caller. The relay
+waits until the call settles or revisits a channel. These checks adapt the
+[RBN by the Numbers](https://sites.google.com/view/rbn-by-the-numbers/full-page-embed)
+recommendations. A single report of weak DX may never reach the logger.
 
-The first spot on a clear frequency remains immediate. A new frequency more than the configured
+Set `"contest_cw": false` inside `spot_processing` and restart to restore
+immediate discoveries on clear channels. Both modes keep the occupied-channel
+check. Ordinary human comments, other modes and the bounded history bypass
+keep their previous behavior. The relay counts receiver bases across feeds
+and numeric SSIDs. Upstream quality labels do not supply extra votes.
+
+**Occupied CW channels.** Within 100 Hz, the relay checks competing calls
+over the last 180 seconds. Reports of the runner must also agree within
+100 Hz of each other. When 2–4 receivers heard the runner, a newcomer needs
+two receivers. That rises to three for 5–15, four for 16–30 and five for 31
+or more. After 60 seconds of silence from the runner, two receivers suffice
+again. A confirmed newcomer retains its callsign. Unconfirmed reports expire
+silently. The `longstatus` command shows the policy and hold counts.
+
+A new frequency more than the configured
 movement tolerance from the delivered anchor becomes pending. The default
 candidate window is 10 seconds and an agreeing pair/group must fit within a
 100-Hz spread. A second distinct receiver confirms the proposal; a repeated
@@ -111,6 +122,10 @@ The approximate reported 200-Hz drift is not a validated bound.
 | `spot_processing` key | Default | Meaning |
 | --- | ---: | --- |
 | `enabled` | `true` | Enable source-aware processing. |
+| `contest_cw` | `true` | Require CW discovery evidence and check frequency hopping. |
+| `cw_conflict_hz` | `100` | Maximum separation for occupied-channel evidence in Hz. |
+| `cw_conflict_seconds` | `180` | Occupancy and pending conflict lifetime. |
+| `cw_max_entries` | `32768` | Separate cap for each of the CW report and frequency history stores. |
 | `repeat_seconds` | `180` | Ordinary repeat lifetime. |
 | `match_tolerance_hz` | `500` | Frequency association tolerance. |
 | `move_tolerance_hz` | `500` | Movement threshold; equality is not a move. |
@@ -157,11 +172,10 @@ local frequency adjustment. Independent nearby external support for the original
 local call blocks replacement. GoCluster C is no longer required for this local
 policy. A strong external call elsewhere or a familiar callsign is insufficient.
 
-An unrelated local-only call passes promptly. A suspicious near-match with
+A suspicious local near-match with
 insufficient corroboration can wait up to `local_call_hold_seconds` (default 3).
 New evidence can settle it early. A timer checks deadlines even if no more spots
-arrive. If unresolved, release the original call; do not convert timeout into
-correction authority. Evidence received at or after the deadline cannot
+arrive. If unresolved, the original call still has to pass the normal CW checks. Evidence received at or after the deadline cannot
 authorize correction of that expired hold, even if the timer runs late. This
 also applies to the evidence that established a frequency adjustment.
 Rechecks do not refresh original observations, sample
@@ -214,10 +228,8 @@ This changes only the in-memory source definition, not the user's JSON file.
 Other public/proxied multi-receiver feeds need an explicit role; their identity
 cannot be inferred reliably from a port number or arbitrary hostname.
 
-GoCluster is configured and enabled at `cluster.n2wq.com:8300` with login
-`TK0C`. The replacement fourth skimmer remains a disabled placeholder. Repeat local entries
-for the remaining bands. Each setup command is limited to 512 characters. A per-server `callsign` is sent exactly as configured;
-without it the legacy full-primary/base-secondary login convention remains.
+A per-server `callsign` is sent exactly as configured. Without it the legacy
+full-primary/base-secondary login convention remains.
 
 GoCluster and raw RBN feeds must have `direction: "in"`. Prefer provisioning its saved profile
 separately. If connection setup commands are needed, configure at most 16
@@ -312,15 +324,11 @@ be a JSON boolean. Restart the foreground test after changing the setting.
 
 ## GoCluster connection settings
 
-GoCluster is enabled at `cluster.n2wq.com:8300`, login `TK0C`, receive-only.
-The configured connection sends **only the login callsign**. It sends no startup
-commands, readback queries or filter changes, preserving the settings managed
-directly on the server. Reconnects use the same login-only behavior.
-
-`GO.settings` is retained for future use but is **not loaded or sent** by the
-current JSON configuration. To opt into setup replay later, add
-`settings_file: "GO.settings"` and a verified post-login `ready_text` to that
-source. Do not enable these while relying on manually managed server settings.
+The shipped production JSON uses the receive-only GoCluster connection at
+`cluster.n2wq.com:8300` with login `S53M-23`. On each connection the relay
+waits for the configured greeting and sends the commands in `GO.settings`.
+Keep this file alongside the JSON. Reusing the login may replace another
+active session.
 
 For optional file-based setup, relative paths resolve against the JSON directory
 (or working directory for CLI configuration). Files load when the script starts;
@@ -329,15 +337,12 @@ lines are ignored. Files are limited to 16 KiB, 16 printable-ASCII commands and
 512 characters per command. Use a settings file or inline startup commands, not
 both. Missing or invalid enabled settings files fail before connections.
 
-Reusing login TK0C may replace another active session with the same identity.
-It is the explicitly requested login for this installation.
-
 ## Upgrade from the previous release
 
 Save the previous code and its JSON together before changing deployment files.
-The new processing path replaces dwell/limbo quality aggregation: primary spots
-are no longer exempt from shared repeat suppression, and local singletons no
-longer need two receivers. Repetition is not independent corroboration.
+Existing installations inherit the contest filter on restart. To preserve
+immediate first reports on clear channels, add `"contest_cw": false` to
+the existing `spot_processing` object before restarting.
 
 `spot_processing` must be a JSON object. For example, use
 `"spot_processing": {"enabled": false}` to disable it; bare `false`, `null`,

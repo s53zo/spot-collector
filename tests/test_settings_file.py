@@ -46,9 +46,11 @@ class SettingsFileTests(unittest.TestCase):
         args.servers_config_list = json.loads(Path(args.config).read_text())['servers']
         server = next(s for s in relay.build_server_definitions(args) if s['role'] == 'gocluster')
         self.assertEqual(server['address'], 'cluster.n2wq.com:8300')
-        self.assertEqual(server['callsign'], 'TK0C')
+        self.assertEqual(server['callsign'], 'S53M-23')
         self.assertTrue(server['enabled'])
-        self.assertEqual(server.get('startup_commands', []), [])
-        self.assertNotIn('settings_file', server)
-        self.assertNotIn('ready_text', server)
-        self.assertTrue((ROOT / 'GO.settings').is_file())
+        self.assertEqual(server['settings_file'], 'GO.settings')
+        self.assertEqual(server['ready_text'], 'Hello S53M-23, this is')
+        commands = (ROOT / 'GO.settings').read_text().splitlines()
+        expected = [line.strip() for line in commands if line.strip() and not line.lstrip().startswith('#')]
+        self.assertTrue(expected)
+        self.assertEqual(server['startup_commands'], expected)
