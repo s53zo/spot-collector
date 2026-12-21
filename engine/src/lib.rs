@@ -5,6 +5,7 @@ mod contest;
 mod process;
 mod store;
 mod wire;
+pub use calibration::Alignment;
 use compact_str::CompactString as S;
 pub use config::Config;
 use indexmap::IndexMap;

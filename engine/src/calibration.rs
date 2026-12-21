@@ -313,3 +313,95 @@ impl Engine {
         Some(center)
     }
 }
+
+#[derive(Debug, serde::Serialize)]
+pub struct Alignment {
+    pub source: S,
+    pub receiver: S,
+    pub band: Label,
+    pub state: Label,
+    pub samples: usize,
+    pub retained_samples: usize,
+    pub required: usize,
+    pub offset_hz: Option<f64>,
+    pub last_match_age_seconds: Option<f64>,
+    pub rejection_reason: Label,
+}
+impl Engine {
+    pub fn alignment(&mut self, now: f64, sources: &[&str]) -> Vec<Alignment> {
+        self.prune(now);
+        let owners: std::collections::BTreeSet<_> = self
+            .measurements
+            .values()
+            .map(|o| o.owner())
+            .chain(self.samples.all_keys().map(|k| k.0.clone()))
+            .filter(|k| sources.contains(&k.0.as_str()))
+            .collect();
+        let mut rows = vec![];
+        let c = &self.cfg;
+        for k in owners {
+            let mut retained = 0;
+            let mut samples = 0;
+            let mut last = f64::NEG_INFINITY;
+            let mut first = f64::INFINITY;
+            let mut low = f64::INFINITY;
+            let mut high = f64::NEG_INFINITY;
+            for (_, s) in self.samples.group(&k) {
+                retained += 1;
+                last = last.max(s.at);
+                if now - s.at <= c.reference_ttl_seconds {
+                    samples += 1;
+                    first = first.min(s.at);
+                    low = low.min(s.hz);
+                    high = high.max(s.hz)
+                }
+            }
+            let offset = self.offset(&k, now, f64::INFINITY);
+            let (state, reason) = if offset.is_some() {
+                ("Ready", "")
+            } else if retained > 0 && samples == 0 {
+                ("Expired", "reference-expired")
+            } else if samples < c.calibration_min_calls {
+                (
+                    "Collecting",
+                    self.reject.get(&k).copied().unwrap_or("insufficient-calls"),
+                )
+            } else if last - first < c.calibration_min_span_seconds
+                || high - low < c.calibration_min_span_hz
+            {
+                ("Checking", "insufficient-time/frequency-span")
+            } else {
+                ("Unsettled", "scatter-or-scale")
+            };
+            rows.push(Alignment {
+                source: k.0,
+                receiver: k.1,
+                band: BANDS[k.2 as usize].2,
+                state,
+                samples,
+                retained_samples: retained,
+                required: c.calibration_min_calls,
+                offset_hz: offset.map(|v| -v),
+                last_match_age_seconds: (retained > 0).then_some(now - last),
+                rejection_reason: reason,
+            })
+        }
+        for &source in sources {
+            if !rows.iter().any(|r| r.source == source) {
+                rows.push(Alignment {
+                    source: source.into(),
+                    receiver: "--".into(),
+                    band: "--",
+                    state: "No data",
+                    samples: 0,
+                    retained_samples: 0,
+                    required: c.calibration_min_calls,
+                    offset_hz: None,
+                    last_match_age_seconds: None,
+                    rejection_reason: "no-observations",
+                })
+            }
+        }
+        rows
+    }
+}

@@ -59,6 +59,9 @@ impl<K: Clone + Eq + Hash, V, I: Clone + Eq + Hash> Store<K, V, I> {
             .map(|id| self.rows[id].0.clone())
             .collect()
     }
+    pub fn all_keys(&self) -> impl Iterator<Item = &K> {
+        self.keys.keys()
+    }
     pub fn values(&self) -> impl Iterator<Item = &V> {
         self.rows.values().map(|r| &r.1)
     }
