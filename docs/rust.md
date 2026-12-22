@@ -4,11 +4,7 @@ The branch starts at ca55f41. The Python service, its modules, configuration and
 
 ## Build and check
 
-Run in the spot-collector repository with a stable Rust toolchain. This checkout also supports the isolated toolchain installed during development. For that installation only, set the following variables in the current shell.
-
-    export CARGO_HOME="$PWD/.local-tools/cargo"
-    export RUSTUP_HOME="$PWD/.local-tools/rustup"
-    export PATH="$CARGO_HOME/bin:$PATH"
+Run from the repository root with stable Rust, Cargo and Python 3 on PATH. The toolchain and generated replay files are local build dependencies.
 
 Build and validate without opening a listening port or contacting configured endpoints.
 

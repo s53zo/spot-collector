@@ -4,3 +4,7 @@
 __pycache__/
 .pytest_cache/
 /.pycache/
+
+# Editor recovery files
+DEADJOE
+*~
